@@ -1,0 +1,22 @@
+[project]
+name = "exergy-conduction"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+authors = [
+    { name = "Habin Jo", email = "habinjo0608@gmail.com" }
+]
+requires-python = ">=3.11"
+dependencies = [
+    "ipykernel>=6.30.0",
+    "matplotlib>=3.10.5",
+    "notebook>=7.4.4",
+    "numpy>=2.3.2",
+    "pandas>=2.3.1",
+    "scipy>=1.16.1",
+    "tqdm>=4.67.1",
+]
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
