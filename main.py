@@ -1,9 +1,11 @@
+#%%
 import numpy as np
 import pandas as pd
 from tqdm import tqdm
 from typing import List
 from dataclasses import dataclass
-import constants as c 
+import math
+import constant as c 
 
 #%%
 ### 1. Helper Functions
@@ -69,12 +71,15 @@ def calculate_midpoint_matrix(mat: np.ndarray, axis: int) -> np.ndarray:
 def half_time(mat,axis):
     if mat.ndim == 1:
         half_time_mat = (mat[:-1]+mat[1:])/2
-    if axis == 0:
-        half_time_mat = (mat[:-1,:]+mat[1:,:])/2
-        return half_time_mat
-    elif axis == 1:
-        half_time_mat = (mat[:,:-1]+mat[:,1:])/2
-        return half_time_mat
+
+    if mat.ndim == 2:
+        if axis == 0:
+            half_time_mat = (mat[:-1,:]+mat[1:,:])/2
+            return half_time_mat
+        elif axis == 1:
+            half_time_mat = (mat[:,:-1]+mat[:,1:])/2
+
+    return half_time_mat
     
 #%%
 @dataclass
@@ -142,6 +147,14 @@ class Construction:
         self.R_tot = np.sum(self.R)
         self.K_tot = 1 / self.R_tot
 
+        # Overall heat transfer coefficient [W/m2K]
+        self.h_c_left = np.inf  # Default value for left convection heat transfer coefficient
+        self.h_c_right = np.inf  # Default value for right convection heat transfer coefficient
+
+        # Thermal resistance of the convection layer [m2K/W]
+        self.R_c_left = 1 / self.h_c_left
+        self.R_c_right = 1 / self.h_c_right
+
         # Calculate node center positions from left surface [m]
         self.node_pos_arr = np.array([np.cumsum(self.dx)[i] - self.dx[i]/2 for i in range(self.DN)])*c.m2cm
         self.cell_surf_pos_arr = np.array([0] + [np.cumsum(self.dx)[i] for i in range(self.DN)])*c.m2cm
@@ -180,11 +193,14 @@ class Construction:
         Parameters:
         -----------
         T : np.ndarray
-            현재 시간 단계의 각 construction의 내부 노드 온도 array
+
+            - 현재 시간 단계의 각 construction의 내부 노드 온도 array
         Left_BC : float
-            왼쪽 경계 온도 array (좌측 boundary layer를 None로 지정한 경우, Construction의 좌측 표면 온도, None이 아닌 경우, 좌측 boundary layer(공기층)의 온도)
+            - unit [K]
+            - 왼쪽 경계 온도 array (좌측 boundary layer를 None로 지정한 경우, Construction의 좌측 표면 온도, None이 아닌 경우, 좌측 boundary layer(공기층)의 온도)
         Right_BC : float
-            오른쪽 경계 온도 array (우측 boundary layer를 None로 지정한 경우, Construction의 우측 표면 온도, None이 아닌 경우, 우측 boundary layer(공기층)의 온도)
+            - unit [K]
+            - 오른쪽 경계 온도 array (우측 boundary layer를 None로 지정한 경우, Construction의 우측 표면 온도, None이 아닌 경우, 우측 boundary layer(공기층)의 온도)
         dt : float
             시간 간격
 
@@ -196,13 +212,14 @@ class Construction:
         
         N = self.DN
         dx = self.dx
-        K_L, K_R = self.K_L, self.K_R
-        R_L, R_R = self.R_L, self.R_R
         C = self.C
         
-        a_list = -dt * K_L
-        b_list = 2 * dx * C + dt * (K_L + K_R)
-        c_list = -dt * K_R
+        R_L_eff = self.R_L.copy(); R_L_eff[0] += self.R_c_left
+        R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
+
+        a_list = -dt * (1/R_L_eff)
+        b_list = 2 * dx * C + dt * (1/R_L_eff + 1/R_R_eff)
+        c_list = -dt * (1/R_R_eff)
 
         A = np.zeros((N, N))
         np.fill_diagonal(A[1:], a_list[1:])
@@ -211,9 +228,9 @@ class Construction:
         A_inv = np.linalg.inv(A)
 
         B = np.zeros((N, 1))
-        B[0] = 2 * dt * (1/(R_L[0]+self.R_c_left)) * Left_BC + (2 * dx[0] * C[0] - dt * (1/(R_L[0]+self.R_c_left)) - dt * K_R[0]) * T[0] + dt * K_R[0] * T[1]
-        B[1:-1,0] = dt * K_L[1:-1] * T[:-2] + (2 * dx[1:-1] * C[1:-1] - dt * K_L[1:-1] - dt * K_R[1:-1]) * T[1:-1] + dt * K_R[1:-1] * T[2:]
-        B[-1,0] = dt * K_L[-1] * T[-2] + (2 * dx[-1] * C[-1] - dt * K_L[-1] - dt * (1/(R_R[-1]+self.R_c_right))) * T[-1] + 2 * dt * (1/(R_R[-1]+self.R_c_right)) * Right_BC
+        B[0,0]    = 2 * dt * (1/R_L_eff[0]) * Left_BC + (2 * dx[0] * C[0] - dt * (1/R_L_eff[0]) - dt * self.K_R[0]) * T[0] + dt * self.K_R[0] * T[1]
+        B[1:-1,0] = dt * self.K_L[1:-1] * T[:-2] + (2 * dx[1:-1] * C[1:-1] - dt * self.K_L[1:-1] - dt * self.K_R[1:-1]) * T[1:-1] + dt * self.K_R[1:-1] * T[2:]
+        B[-1,0]   = dt * self.K_L[-1] * T[-2] + (2 * dx[-1] * C[-1] - dt * self.K_L[-1] - dt * (1/R_R_eff[-1])) * T[-1] + 2 * dt * (1/R_R_eff[-1]) * Right_BC
 
         T_new = np.dot(A_inv, B).flatten() # Flatten the result to 1D array
         return T_new
@@ -225,25 +242,32 @@ class Construction:
         Parameters:
         -----------
         T0 : np.ndarray
-            외기 온도(환경 온도) 배열
+            - unit [°C]
+            - 외기 온도(환경 온도) 배열
         Left_BC : np.ndarray
-            왼쪽 경계 온도 배열
+            - unit [°C]
+            - 왼쪽 경계 온도 배열
         Right_BC : np.ndarray
-            오른쪽 경계 온도 배열
+            - unit [°C]
+            - 오른쪽 경계 온도 배열
         T_init : float
-            초기 온도
+            - unit [°C]
+            - 초기 온도
         dt : float
-            시간 간격
-            
+            - unit [s]
+            - 시간 간격
+
         Returns:
         --------
         np.ndarray, np.ndarray
             각 시간 단계에서의 온도 배열과 엑서지 전도 배열
         """
-        h_c_left = self.h_c_left
-        h_c_right = self.h_c_right
-        R_c_left = self.R_c_left
-        R_c_right = self.R_c_right
+        
+        # unit conversion
+        Left_BC  = C2K(Left_BC)
+        Right_BC = C2K(Right_BC)
+        T0       = C2K(T0)
+        T_init   = C2K(T_init)
         
         # Check if Left_BC and Right_BC have the same length
         if len(Left_BC) != len(Right_BC):
@@ -260,15 +284,12 @@ class Construction:
         self.q_out = np.zeros((tN, self.DN))
         self.q = np.zeros((tN, self.DN))
         self.q_in[0,:], self.q_out[0,:], self.q[0,:] = 0, 0, 0 
-
-        # Initialize results arrays for temperature and exergy conduction
-        results = np.zeros((tN, self.DN))
         
         # Time-stepping loop
-        for n in range(tN-1): 
+        for n in tqdm(range(tN-1)): 
             
             # Update center node temperature using TDMA
-            self.T[n+1,:] = self.TDMA(self.T[n,:], Left_BC[n+1], Right_BC[n+1], dt)
+            self.T[n+1,:] = self.TDMA(self.T[n,:], Left_BC[n], Right_BC[n], dt)
 
             # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
             ''' 
@@ -281,8 +302,10 @@ class Construction:
             - 따라서 (1 - R_c_left/(R_c_left + self.R_L[0])), (1 - R_c_right/(R_c_right + self.R_R[-1]))는 각각 1이되기 때문에
             - 각 방정식은 T_L[n+1,0] = (Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0]는 0, T_R[n+1,-1] = (Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1]는 0이 되어 T_L[n+1,0] = Left_BC, T_R[n+1,-1] = Right_BC.
             '''
-            self.T_L[n+1,0] = (1 - R_c_left/(R_c_left + self.R_L[0]))*(Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0] # Left surface temperature of construction
-            self.T_R[n+1,-1] = (1 - R_c_right/(R_c_right + self.R_R[-1]))*(Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1] # Right surface temperature of construction
+            # self.T_L[n+1,0]  = (1 - self.R_c_left/(self.R_c_left + self.R_L[0])) * (Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0] # Left surface temperature of construction
+            # self.T_R[n+1,-1] = (1 - self.R_c_right/(self.R_c_right + self.R_R[-1])) * (Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1] # Right surface temperature of construction
+            self.T_L[n+1,0]  = (self.T[n+1,0] + (self.R_L[0]/self.R_c_left) * Left_BC[n+1]) / (1 + self.R_L[0]/self.R_c_left) # Left surface temperature of construction
+            self.T_R[n+1,-1] = (Right_BC[n+1] + (self.R_c_right/self.R_R[-1]) * self.T[n+1,-1]) / (1 + self.R_c_right/self.R_R[-1]) # Right surface temperature of construction
             ####################################################################################################################################################################
 
 
@@ -321,8 +344,11 @@ class Construction:
             self.q_out[n+1,-1]  = self.K_R[-1]*(self.T[n+1,-1] - self.T_R[n+1,-1])
             self.q[n+1,:]       = (self.q_in[n+1,:] + self.q_out[n+1,:])/2
             
+            # Broadcasting
+            T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
+
             # half time matrix
-            self.T0_half  = half_time(self.T0, axis=0) # (tN, DN)
+            self.T0_half  = half_time(T0, axis=0) # (tN, DN)
             self.T_L_half = half_time(self.T_L, axis=0) # (tN, DN)
             self.T_R_half = half_time(self.T_R, axis=0) # (tN, DN)
             self.T_half   = half_time(self.T, axis=0) # (tN, DN)
@@ -331,13 +357,10 @@ class Construction:
             self.q_out_half = half_time(self.q_out, axis=0) # (tN, DN)
             self.q_half     = half_time(self.q, axis=0) # (tN, DN)
             
-            # Broadcasting
-            self.T0 = self.T0.reshape(len(self.T0), 1)  # Reshape for broadcasting (tN, 1)
-            
             # Update exergy results
             self.CXcR= (1/self.K)*(self.T0_half*(self.q_half/self.T_half)**2) # Exergy consumption rate [W/m2]
             
-    def solve_pseudo_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, tN: int): # --------------(08.02 작업)
+    def solve_pseudo_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray): # --------------(08.02 작업)
         """
         Pseudo-unsteady state exergy conduction calculation.
         
@@ -349,82 +372,69 @@ class Construction:
             Left boundary temperature array, shape (tN,)
         Right_BC : np.ndarray
             Right boundary temperature array, shape (tN,)
-        tN : int
-            Number of time steps
 
         Returns:
         --------
         dict
             Dictionary containing temperature, interface temperature, heat flux, exergy consumption rate, and Carnot efficiency arrays.
         """
-        N = self.DN
-        R_L = self.R_L
-        R = self.R
-        R_tot = np.sum(self.R)
-        K = self.K
-        # Assume convection resistance at right boundary is set
-        R_co = self.R_c_right
+
+        # unit conversion
+        Left_BC  = C2K(Left_BC)
+        Right_BC = C2K(Right_BC)
+        T0       = C2K(T0)
+
+        # Check if Left_BC and Right_BC have the same length
+        if len(Left_BC) != len(Right_BC):
+            raise ValueError("Left_BC and Right_BC must have the same length.")
+        
+        self.tN = len(Left_BC)  # Number of time steps
 
         # Preallocate arrays
-        PU_T = np.zeros((tN, N))
-        PU_T_intf = np.zeros((tN, N))
+        self.T = np.zeros((self.tN, self.DN))
+        self.T_intf = np.zeros((self.tN, self.DN))
         
         # Boundary temperatures
-        PU_Tis = Right_BC.copy()
-        PU_Tis = np.reshape(PU_Tis, (len(PU_Tis), 1))
+        Tis = Right_BC.copy()
+        Tis = np.reshape(Tis, (len(Tis), 1))
         
         # Total heat flux (spatially constant)
-        PU_q = (T0 - PU_Tis.flatten()) / (R_tot + R_co)
-        PU_q = np.reshape(PU_q, (len(PU_q), 1))
+        self.q = (Left_BC - Right_BC) / (self.R_c_left + self.R_tot + self.R_c_right) # (tN,)
+        self.q = np.reshape(self.q, (len(self.q), 1)) # (tN, 1)
+
+        self.T_surf_left = Left_BC - self.q.flatten() * self.R_c_left # (tN,)
+        self.T_surf_right = Right_BC + self.q.flatten() * self.R_c_right # (tN,)
         
-        PU_Tos = T0 - PU_q.flatten() * R_co
-        PU_Tos = np.reshape(PU_Tos, (len(PU_Tos), 1))
-        
-        # Cumulative resistances
-        R_L_cumsum = np.cumsum(R_L)
-        R_cumsum = np.cumsum(R)
+        self.T_surf_left = np.reshape(self.T_surf_left, (len(self.T_surf_left), 1)) # (tN, 1)
+        self.T_surf_right = np.reshape(self.T_surf_right, (len(self.T_surf_right), 1)) # (tN, 1)
+
+        # Cumulative resistances ############################################################################
+        '''
+        누적 열저항값을 통해 온도 값을 알고 있는 boundary condition으로 부터 온도 값을 알고자 하는 노드까지의 사이 열저항을 통해 온도를 계산함
+        '''
+        self.R_L_cumsum = np.cumsum(self.R_L)
+        self.R_cumsum   = np.cumsum(self.R)
+        ######################################################################################################
         
         # Node and interface temperatures
-        for n in range(tN):
-            PU_T[n, :] = PU_Tos[n, 0] - PU_q[n] * R_L_cumsum
-            PU_T_intf[n, :] = PU_Tos[n, 0] - PU_q[n] * R_cumsum
+        for n in range(self.tN):
+            self.T[n, :]      = self.T_surf_left[n, 0] - self.q[n,0] * self.R_L_cumsum
+            self.T_intf[n, :] = self.T_surf_left[n, 0] - self.q[n,0] * self.R_cumsum
 
-        # Add boundary temperatures
-        PU_T_BC = np.concatenate((PU_Tos, PU_T, PU_Tis), axis=1)
-        PU_T_intf_BC = np.concatenate((PU_Tos, PU_T_intf), axis=1)
-        
         # Heat flux arrays
-        PU_q_intf = np.tile(PU_q, (1, N + 1))
-        PU_q_node = np.tile(PU_q, (1, N))
-        
-        # Exergy consumption rate
-        PU_CXcR = K * (PU_T_intf_BC[:, :-1] - PU_T_intf_BC[:, 1:]) ** 2 * T0.reshape(-1, 1) / (PU_T_intf_BC[:, :-1] * PU_T_intf_BC[:, 1:])
-        # Carnot efficiency
-        PU_Carnot_eff = 1 - (T0.reshape(-1, 1)) / PU_T_intf_BC
-        
-        # Remove last time step if needed (to match original code)
-        PU_T = PU_T[:-1, :]
-        PU_T_intf = PU_T_intf[:-1, :]
-        PU_T_BC = PU_T_BC[:-1, :]
-        PU_T_intf_BC = PU_T_intf_BC[:-1, :]
-        PU_q_intf = PU_q_intf[:-1, :]
-        PU_q_node = PU_q_node[:-1, :]
-        PU_CXcR = PU_CXcR[:-1, :]
-        PU_Carnot_eff = PU_Carnot_eff[:-1, :]
+        q_intf = np.tile(self.q, (self.tN, self.DN + 1)) # (tN, DN+1)
+        q_node = np.tile(self.q, (self.tN, self.DN)) # (tN, DN)
 
-        return {
-            "PU_T": PU_T,
-            "PU_T_intf": PU_T_intf,
-            "PU_T_BC": PU_T_BC,
-            "PU_T_intf_BC": PU_T_intf_BC,
-            "PU_q_intf": PU_q_intf,
-            "PU_q_node": PU_q_node,
-            "PU_CXcR": PU_CXcR,
-            "PU_Carnot_eff": PU_Carnot_eff
-        }
-        
+        # Interface temperatures
+        self.T_intf_BC = np.concatenate((self.T_surf_left, self.T_intf), axis=1) # (tN, DN+1)
 
-
+        # Exergy consumption rate ################################################################################
+        '''
+        T0를 reshape하여 (tN, 1) 형태의 열벡터로 변환해야 (tN,DN) 배열로 브로드캐스팅이 가능함.
+        '''
+        self.CXcR = self.K * (self.T_intf_BC[:, :-1] - self.T_intf_BC[:, 1:]) ** 2 * T0.reshape(-1, 1) / (self.T_intf_BC[:, :-1] * self.T_intf_BC[:, 1:])
+        ########################################################################################################################
+    
     def print_state(self):
         """
         현재 상태를 출력하는 메서드입니다.
@@ -432,8 +442,8 @@ class Construction:
         print(f"Simulation parameters" + "="* 20)
         print(f"Simulation time steps: {self.tN} s")
         print(f"Simulation period: {self.dt} hours")
-        print(f"Number of layers: {self.layer_num}")
         print(f" ")
+
         print(f"Total discretization nodes: {self.DN}")
         print(f"Total thickness: {self.thick} m")
         print(f" ")
@@ -447,17 +457,58 @@ class Construction:
 
         print(f"boundary condition: h_c_left = {self.h_c_left}(W/m2K), h_c_right = {self.h_c_right}(W/m2K)")
         print(f"boundary condition: R_c_left = {self.R_c_left}(m2K/W), R_c_right = {self.R_c_right}(m2K/W)")
-
+#%%
 # Example usage:
-# layer1 = Layer(L=0.1, dx=0.01, k=0.5, c=800, rho=2500)  # Example layer
-# layer2 = Layer(L=0.2, dx=0.02, k=0.6, c=900, rho=2400)  # Example layer
-# Wall = Construction(layers=[layer1, layer2])
-# LBC = np.array([300, 310])  # Example left and right boundary conditions
-# RBC = np.array([310, 300])  # Example right and left boundary conditions
-# T_init = 20
+layer1 = Layer(L=0.10, dx=0.01, k=1, c=800, rho=2000)  # Example layer
+Wall = Construction(layers=[layer1])
 
-# Wall.boundary_layer(h_c_left, h_c_right) # 좌우측 대류 열전달 계수 디폴트 값은 None으로
-# Wall.solve_unsteady_exergy_conduction(Left_BC=LBC, Right_BC=RBC, T_init=T_init, dt=1, tN=100) -> tN, t_range 모두 받도록 각각 케이스 나눠서, 열류 및 엑서지 전도 array 추출함.
+dt = 60 #[s] 
+PST = 60 # PS:Pre Simulation[h]
+TST = 72 # TS:Total Simulation[h]
+MST = TST - PST # MS:Main Simulation[h]
 
+tN   = int(TST*c.h2s/dt+2) # Number of time steps +2 (120.0 - 144.0 + dt [h])
+ts_s = np.array([dt*i for i in range(tN)]) # time step list [t1,t2,..., tN]
+ts_m = ts_s*c.s2m; #minute
+ts_h = ts_s*c.s2h; #hour
+
+ts_PST = int(PST*c.h2s/dt) # Number of pre-simulation time steps
+ts_TST = int(TST*c.h2s/dt)+1 # Number of total simulation time steps
+
+LBC = np.array([20 + 10 * math.sin(2*math.pi*n/c.d2h) for n in ts_h])
+# LBC = np.array([30 for _ in ts_h])
+T0 = LBC.copy()
+RBC = np.array([20 for _ in ts_h])
+
+Wall.boundary_layer(15, None) # 좌우측 대류 열전달 계수 디폴트 값은 None으로
+Wall.solve_unsteady_exergy_conduction(T0 = T0, Left_BC=LBC, Right_BC=RBC, T_init=20, dt=dt)
+
+# %%
+# Visualize Wall.T (temperature) and Wall.q (heat flux) using imshow and quiver
+import matplotlib.pyplot as plt
+
+# plt.plot(ts_h, LBC[:], label='Left Boundary Condition')
+# plt.plot(ts_h, RBC[:], label='Right Boundary Condition')
+
+# num_idx = 4
+num_idx_list = [2, 4, 6] # Example node indices to plot
+for num_idx in num_idx_list:
+    plt.plot(ts_h, K2C(Wall.T[:,num_idx]), label=f'Temperature at Node {num_idx}')
+
+
+# print(f"Node max temperature: {K2C(Wall.T[:,num_idx]).max():.2f} °C, min temperature: {K2C(Wall.T[:,num_idx]).min():.2f} °C")
+# plt.plot(ts_h, RBC[:], label='Right Boundary Condition')
+
+plt.legend()
+#%% 
+# plt.plot(ts_h, LBC[:], label='Left Boundary Condition')
+for num_idx in num_idx_list:
+    plt.plot(ts_h, Wall.q[:,num_idx], label=f'Heat Flux at Node {num_idx}')
+plt.legend()
+
+# %%
+print(Wall.R_tot + Wall.R_c_left + Wall.R_c_right)
+print(Wall.R_tot)
+# 30/(Wall.R_tot + Wall.R_c_left + Wall.R_c_right)
 
 # %%
