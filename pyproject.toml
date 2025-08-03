@@ -8,10 +8,13 @@ authors = [
 ]
 requires-python = ">=3.11"
 dependencies = [
+    "dartwork-mpl",
     "ipykernel>=6.30.0",
+    "jupyter>=1.1.1",
     "matplotlib>=3.10.5",
     "notebook>=7.4.4",
     "numpy>=2.3.2",
+    "openpyxl>=3.1.5",
     "pandas>=2.3.1",
     "scipy>=1.16.1",
     "tqdm>=4.67.1",
@@ -20,3 +23,6 @@ dependencies = [
 [build-system]
 requires = ["hatchling"]
 build-backend = "hatchling.build"
+
+[tool.uv.sources]
+dartwork-mpl = { git = "https://github.com/dartwork-repo/dartwork-mpl" }
