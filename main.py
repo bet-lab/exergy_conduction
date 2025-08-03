@@ -259,9 +259,16 @@ class Construction:
 
         Returns:
         --------
-        np.ndarray, np.ndarray
-            각 시간 단계에서의 온도 배열과 엑서지 전도 배열
+        None
+            결과는 self.results['unsteady'] 딕셔너리에 저장됩니다.
         """
+        
+        # Initialize results dictionary if not exists
+        if not hasattr(self, 'results'):
+            self.results = {}
+        
+        # Create unsteady results container
+        self.results['unsteady'] = {}
         
         # unit conversion
         Left_BC  = C2K(Left_BC)
@@ -274,22 +281,25 @@ class Construction:
             raise ValueError("Left_BC and Right_BC must have the same length.")
         
         tN = len(Left_BC)  # Number of time steps
+        self.tN = tN  # Store for later use
 
-        # Initialize temperature array with initial temperature
-        self.T, self.T_L, self.T_R = np.full((tN, self.DN), T_init), np.full((tN, self.DN), T_init), np.full((tN, self.DN), T_init)
-        self.T[0,:], self.T_L[0,:], self.T_R[0,:] = T_init, T_init, T_init
+        # Initialize temperature arrays
+        T = np.full((tN, self.DN), T_init)
+        T_L = np.full((tN, self.DN), T_init) 
+        T_R = np.full((tN, self.DN), T_init)
+        T[0,:], T_L[0,:], T_R[0,:] = T_init, T_init, T_init
         
         # Initialize heat flux arrays
-        self.q_in = np.zeros((tN, self.DN))
-        self.q_out = np.zeros((tN, self.DN))
-        self.q = np.zeros((tN, self.DN))
-        self.q_in[0,:], self.q_out[0,:], self.q[0,:] = 0, 0, 0 
+        q_in = np.zeros((tN, self.DN))
+        q_out = np.zeros((tN, self.DN))
+        q = np.zeros((tN, self.DN))
+        q_in[0,:], q_out[0,:], q[0,:] = 0, 0, 0 
         
         # Time-stepping loop
         for n in tqdm(range(tN-1)): 
             
             # Update center node temperature using TDMA
-            self.T[n+1,:] = self.TDMA(self.T[n,:], Left_BC[n], Right_BC[n], dt)
+            T[n+1,:] = self.TDMA(T[n,:], Left_BC[n], Right_BC[n], dt)
 
             # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
             ''' 
@@ -304,8 +314,8 @@ class Construction:
             '''
             # self.T_L[n+1,0]  = (1 - self.R_c_left/(self.R_c_left + self.R_L[0])) * (Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0] # Left surface temperature of construction
             # self.T_R[n+1,-1] = (1 - self.R_c_right/(self.R_c_right + self.R_R[-1])) * (Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1] # Right surface temperature of construction
-            self.T_L[n+1,0]  = (self.T[n+1,0] + (self.R_L[0]/self.R_c_left) * Left_BC[n+1]) / (1 + self.R_L[0]/self.R_c_left) # Left surface temperature of construction
-            self.T_R[n+1,-1] = (Right_BC[n+1] + (self.R_c_right/self.R_R[-1]) * self.T[n+1,-1]) / (1 + self.R_c_right/self.R_R[-1]) # Right surface temperature of construction
+            T_L[n+1,0]  = (T[n+1,0] + (self.R_L[0]/self.R_c_left) * Left_BC[n+1]) / (1 + self.R_L[0]/self.R_c_left) # Left surface temperature of construction
+            T_R[n+1,-1] = (Right_BC[n+1] + (self.R_c_right/self.R_R[-1]) * T[n+1,-1]) / (1 + self.R_c_right/self.R_R[-1]) # Right surface temperature of construction
             ####################################################################################################################################################################
 
 
@@ -328,37 +338,66 @@ class Construction:
             
             식 (1)과 (2)를, 각 셀의 좌우 표면온도에 대해 정리해 다음과 같이 정리할 수 있음
             '''
-            nominator_T_L = self.T[n+1,:-1]/(self.R[:-1]/2) + self.T[n+1,1:]/(self.R[1:]/2)
+            nominator_T_L = T[n+1,:-1]/(self.R[:-1]/2) + T[n+1,1:]/(self.R[1:]/2)
             denominator_T_L = 1/(self.R[:-1]/2) + 1/(self.R[1:]/2)
-            self.T_L[n+1,1:] = (nominator_T_L / denominator_T_L)
+            T_L[n+1,1:] = (nominator_T_L / denominator_T_L)
             
-            nominator_T_R = self.T[n+1,:-1]/(self.R[:-1]/2) + self.T[n+1,1:]/(self.R[1:]/2)
+            nominator_T_R = T[n+1,:-1]/(self.R[:-1]/2) + T[n+1,1:]/(self.R[1:]/2)
             denominator_T_R = 1/(self.R[:-1]/2) + 1/(self.R[1:]/2)
-            self.T_R[n+1,:-1] = (nominator_T_R / denominator_T_R)
+            T_R[n+1,:-1] = (nominator_T_R / denominator_T_R)
             #########################################################################################################################################################
 
             # Heatflux
-            self.q_in[n+1,1:]   = self.K_L[1:]*(self.T[n+1,:-1] - self.T[n+1,1:])
-            self.q_in[n+1,0]    = self.K_L[0]*(self.T_L[n+1,0] - self.T[n+1,0])
-            self.q_out[n+1,:-1] = self.K_R[:-1]*(self.T[n+1,:-1] - self.T[n+1,1:])
-            self.q_out[n+1,-1]  = self.K_R[-1]*(self.T[n+1,-1] - self.T_R[n+1,-1])
-            self.q[n+1,:]       = (self.q_in[n+1,:] + self.q_out[n+1,:])/2
+            q_in[n+1,1:]   = self.K_L[1:]*(T[n+1,:-1] - T[n+1,1:])
+            q_in[n+1,0]    = self.K_L[0]*(T_L[n+1,0] - T[n+1,0])
+            q_out[n+1,:-1] = self.K_R[:-1]*(T[n+1,:-1] - T[n+1,1:])
+            q_out[n+1,-1]  = self.K_R[-1]*(T[n+1,-1] - T_R[n+1,-1])
+            q[n+1,:]       = (q_in[n+1,:] + q_out[n+1,:])/2
             
-            # Broadcasting
-            T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
+        # Broadcasting for exergy calculations
+        T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
 
-            # half time matrix
-            self.T0_half  = half_time(T0, axis=0) # (tN, DN)
-            self.T_L_half = half_time(self.T_L, axis=0) # (tN, DN)
-            self.T_R_half = half_time(self.T_R, axis=0) # (tN, DN)
-            self.T_half   = half_time(self.T, axis=0) # (tN, DN)
+        # half time matrix
+        T0_half  = half_time(T0, axis=0) # (tN-1, 1)
+        T_L_half = half_time(T_L, axis=0) # (tN-1, DN)
+        T_R_half = half_time(T_R, axis=0) # (tN-1, DN)
+        T_half   = half_time(T, axis=0) # (tN-1, DN)
 
-            self.q_in_half  = half_time(self.q_in, axis=0) # (tN, DN)
-            self.q_out_half = half_time(self.q_out, axis=0) # (tN, DN)
-            self.q_half     = half_time(self.q, axis=0) # (tN, DN)
-            
-            # Update exergy results
-            self.CXcR= (1/self.K)*(self.T0_half*(self.q_half/self.T_half)**2) # Exergy consumption rate [W/m2]
+        q_in_half  = half_time(q_in, axis=0) # (tN-1, DN)
+        q_out_half = half_time(q_out, axis=0) # (tN-1, DN)
+        q_half     = half_time(q, axis=0) # (tN-1, DN)
+        
+        # Update exergy results
+        CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
+        
+        # Store all results in dictionary
+        self.results['unsteady'] = {
+            'T': T,           # Node temperatures [K]
+            'T_L': T_L,       # Left surface temperatures [K]
+            'T_R': T_R,       # Right surface temperatures [K]
+            'q_in': q_in,     # Heat flux in [W/m2]
+            'q_out': q_out,   # Heat flux out [W/m2]
+            'q': q,           # Average heat flux [W/m2]
+            'T_half': T_half,     # Half-time temperatures [K]
+            'T_L_half': T_L_half, # Half-time left surface temperatures [K]
+            'T_R_half': T_R_half, # Half-time right surface temperatures [K]
+            'T0_half': T0_half,   # Half-time environment temperatures [K]
+            'q_half': q_half,     # Half-time heat flux [W/m2]
+            'q_in_half': q_in_half,  # Half-time heat flux in [W/m2]
+            'q_out_half': q_out_half, # Half-time heat flux out [W/m2]
+            'CXcR': CXcR,     # Exergy consumption rate [W/m2]
+            'dt': dt,         # Time step [s]
+            'simulation_type': 'unsteady'
+        }
+        
+        # For backward compatibility, also set as direct attributes
+        self.T = T
+        self.T_L = T_L
+        self.T_R = T_R
+        self.q = q
+        self.q_in = q_in
+        self.q_out = q_out
+        self.CXcR = CXcR
             
     def solve_pseudo_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray): # --------------(08.02 작업)
         """
@@ -375,9 +414,16 @@ class Construction:
 
         Returns:
         --------
-        dict
-            Dictionary containing temperature, interface temperature, heat flux, exergy consumption rate, and Carnot efficiency arrays.
+        None
+            결과는 self.results['pseudo_unsteady'] 딕셔너리에 저장됩니다.
         """
+
+        # Initialize results dictionary if not exists
+        if not hasattr(self, 'results'):
+            self.results = {}
+        
+        # Create pseudo_unsteady results container
+        self.results['pseudo_unsteady'] = {}
 
         # unit conversion
         Left_BC  = C2K(Left_BC)
@@ -388,127 +434,207 @@ class Construction:
         if len(Left_BC) != len(Right_BC):
             raise ValueError("Left_BC and Right_BC must have the same length.")
         
-        self.tN = len(Left_BC)  # Number of time steps
+        tN = len(Left_BC)  # Number of time steps
+        self.tN = tN  # Store for later use
 
         # Preallocate arrays
-        self.T = np.zeros((self.tN, self.DN))
-        self.T_intf = np.zeros((self.tN, self.DN))
+        T = np.zeros((tN, self.DN))
+        T_intf = np.zeros((tN, self.DN))
         
         # Boundary temperatures
         Tis = Right_BC.copy()
         Tis = np.reshape(Tis, (len(Tis), 1))
         
         # Total heat flux (spatially constant)
-        self.q = (Left_BC - Right_BC) / (self.R_c_left + self.R_tot + self.R_c_right) # (tN,)
-        self.q = np.reshape(self.q, (len(self.q), 1)) # (tN, 1)
+        q = (Left_BC - Right_BC) / (self.R_c_left + self.R_tot + self.R_c_right) # (tN,)
+        q = np.reshape(q, (len(q), 1)) # (tN, 1)
 
-        self.T_surf_left = Left_BC - self.q.flatten() * self.R_c_left # (tN,)
-        self.T_surf_right = Right_BC + self.q.flatten() * self.R_c_right # (tN,)
+        T_surf_left = Left_BC - q.flatten() * self.R_c_left # (tN,)
+        T_surf_right = Right_BC + q.flatten() * self.R_c_right # (tN,)
         
-        self.T_surf_left = np.reshape(self.T_surf_left, (len(self.T_surf_left), 1)) # (tN, 1)
-        self.T_surf_right = np.reshape(self.T_surf_right, (len(self.T_surf_right), 1)) # (tN, 1)
+        T_surf_left = np.reshape(T_surf_left, (len(T_surf_left), 1)) # (tN, 1)
+        T_surf_right = np.reshape(T_surf_right, (len(T_surf_right), 1)) # (tN, 1)
 
         # Cumulative resistances ############################################################################
         '''
         누적 열저항값을 통해 온도 값을 알고 있는 boundary condition으로 부터 온도 값을 알고자 하는 노드까지의 사이 열저항을 통해 온도를 계산함
         '''
-        self.R_L_cumsum = np.cumsum(self.R_L)
-        self.R_cumsum   = np.cumsum(self.R)
+        R_L_cumsum = np.cumsum(self.R_L)
+        R_cumsum   = np.cumsum(self.R)
         ######################################################################################################
         
         # Node and interface temperatures
-        for n in range(self.tN):
-            self.T[n, :]      = self.T_surf_left[n, 0] - self.q[n,0] * self.R_L_cumsum
-            self.T_intf[n, :] = self.T_surf_left[n, 0] - self.q[n,0] * self.R_cumsum
+        for n in range(tN):
+            T[n, :]      = T_surf_left[n, 0] - q[n,0] * R_L_cumsum
+            T_intf[n, :] = T_surf_left[n, 0] - q[n,0] * R_cumsum
 
         # Heat flux arrays
-        q_intf = np.tile(self.q, (self.tN, self.DN + 1)) # (tN, DN+1)
-        q_node = np.tile(self.q, (self.tN, self.DN)) # (tN, DN)
+        q_intf = np.tile(q, (tN, self.DN + 1)) # (tN, DN+1)
+        q_node = np.tile(q, (tN, self.DN)) # (tN, DN)
 
         # Interface temperatures
-        self.T_intf_BC = np.concatenate((self.T_surf_left, self.T_intf), axis=1) # (tN, DN+1)
+        T_intf_BC = np.concatenate((T_surf_left, T_intf), axis=1) # (tN, DN+1)
 
         # Exergy consumption rate ################################################################################
         '''
         T0를 reshape하여 (tN, 1) 형태의 열벡터로 변환해야 (tN,DN) 배열로 브로드캐스팅이 가능함.
         '''
-        self.CXcR = self.K * (self.T_intf_BC[:, :-1] - self.T_intf_BC[:, 1:]) ** 2 * T0.reshape(-1, 1) / (self.T_intf_BC[:, :-1] * self.T_intf_BC[:, 1:])
+        CXcR = self.K * (T_intf_BC[:, :-1] - T_intf_BC[:, 1:]) ** 2 * T0.reshape(-1, 1) / (T_intf_BC[:, :-1] * T_intf_BC[:, 1:])
         ########################################################################################################################
+        
+        # Store all results in dictionary
+        self.results['pseudo_unsteady'] = {
+            'T': T,                   # Node temperatures [K]
+            'T_intf': T_intf,         # Interface temperatures [K]
+            'T_surf_left': T_surf_left,   # Left surface temperatures [K]
+            'T_surf_right': T_surf_right, # Right surface temperatures [K]
+            'T_intf_BC': T_intf_BC,   # Interface temperatures with BC [K]
+            'q': q,                   # Heat flux [W/m2]
+            'q_intf': q_intf,         # Interface heat flux [W/m2] 
+            'q_node': q_node,         # Node heat flux [W/m2]
+            'CXcR': CXcR,             # Exergy consumption rate [W/m2]
+            'R_L_cumsum': R_L_cumsum, # Cumulative left resistances
+            'R_cumsum': R_cumsum,     # Cumulative resistances
+            'simulation_type': 'pseudo_unsteady'
+        }
+        
+        # For backward compatibility, also set as direct attributes
+        self.T = T
+        self.T_intf = T_intf
+        self.T_surf_left = T_surf_left
+        self.T_surf_right = T_surf_right
+        self.T_intf_BC = T_intf_BC
+        self.q = q
+        self.CXcR = CXcR
     
-    def print_state(self):
+    def print_simulation_summary(self, simulation_type='unsteady'):
         """
-        현재 상태를 출력하는 메서드입니다.
+        시뮬레이션 완료 후 전반적인 결과 요약을 출력하는 메서드입니다.
+        
+        Parameters:
+        -----------
+        simulation_type : str
+            출력할 시뮬레이션 유형 ('unsteady' 또는 'pseudo_unsteady')
         """
-        print(f"Simulation parameters" + "="* 20)
-        print(f"Simulation time steps: {self.tN} s")
-        print(f"Simulation period: {self.dt} hours")
-        print(f" ")
+        # Check if results exist
+        if not hasattr(self, 'results') or simulation_type not in self.results:
+            print(f"❌ {simulation_type} 시뮬레이션이 아직 실행되지 않았습니다.")
+            return
+        
+        results = self.results[simulation_type]
+        T = results['T']
+        
+        print("=" * 60)
+        print(f"🔥 EXERGY CONDUCTION SIMULATION SUMMARY ({simulation_type.upper()})")
+        print("=" * 60)
+        
+        # 기본 정보
+        print(f"📊 Construction Information:")
+        print(f"   • Layer count: {self.layer_num}")
+        print(f"   • Total thickness: {self.thick:.3f} m ({self.thick*100:.1f} cm)")
+        print(f"   • Discretization nodes: {self.DN}")
+        print(f"   • Total thermal resistance: {self.R_tot:.4f} m²K/W")
+        print()
+        
+        # 시뮬레이션 정보
+        print(f"⏱️  Simulation Information:")
+        print(f"   • Time steps: {self.tN}")
+        if hasattr(self, 'dt'):
+            print(f"   • Time interval: {self.dt} seconds ({self.dt/60:.1f} minutes)")
+            print(f"   • Total simulation time: {self.tN * self.dt / 3600:.1f} hours")
+        print()
+        
+        # 경계조건 정보
+        print(f"🌡️  Boundary Conditions:")
+        if np.isinf(self.h_c_left):
+            print(f"   • Left boundary: Fixed temperature (h_c = ∞)")
+        else:
+            print(f"   • Left boundary: Convection (h_c = {self.h_c_left:.1f} W/m²K)")
+        
+        if np.isinf(self.h_c_right):
+            print(f"   • Right boundary: Fixed temperature (h_c = ∞)")
+        else:
+            print(f"   • Right boundary: Convection (h_c = {self.h_c_right:.1f} W/m²K)")
+        print()
+        
+        # 온도 분석
+        T_celsius = K2C(T)
+        print(f"🌡️  Temperature Analysis:")
+        print(f"   • Overall temperature range: {T_celsius.min():.2f}°C ~ {T_celsius.max():.2f}°C")
+        print(f"   • Temperature variation: {T_celsius.max() - T_celsius.min():.2f}°C")
+        
+        # 각 노드별 온도 범위
+        for i in range(self.DN):
+            node_temp = T_celsius[:, i]
+            print(f"   • Node {i+1:2d} ({self.node_pos_arr[i]:5.1f}cm): {node_temp.min():6.2f}°C ~ {node_temp.max():6.2f}°C")
+        print()
+        
+        # 열류 분석
+        if 'q' in results:
+            q = results['q']
+            print(f"🔥 Heat Flux Analysis:")
+            print(f"   • Heat flux range: {q.min():.2f} ~ {q.max():.2f} W/m²")
+            print(f"   • Average heat flux: {q.mean():.2f} W/m²")
+            print(f"   • Maximum heat flux magnitude: {np.abs(q).max():.2f} W/m²")
+            print()
+        
+        # 엑서지 소비율 분석
+        if 'CXcR' in results:
+            CXcR = results['CXcR']
+            print(f"⚡ Exergy Consumption Rate Analysis:")
+            print(f"   • Exergy consumption range: {CXcR.min():.6f} ~ {CXcR.max():.6f} W/m²")
+            print(f"   • Total exergy consumption: {CXcR.sum():.6f} W/m²")
+            print(f"   • Average exergy consumption: {CXcR.mean():.6f} W/m²")
+            
+            # 노드별 평균 엑서지 소비율
+            node_avg_CXcR = CXcR.mean(axis=0)
+            max_CXcR_node = np.argmax(node_avg_CXcR)
+            print(f"   • Highest exergy consumption node: Node {max_CXcR_node+1} ({node_avg_CXcR[max_CXcR_node]:.6f} W/m²)")
+            print()
+        
+        # 레이어별 정보
+        print(f"🧱 Layer Details:")
+        start_idx = 0
+        for i, layer in enumerate(self.layers):
+            end_idx = start_idx + layer.DN
+            layer_temp = T_celsius[:, start_idx:end_idx]
+            print(f"   • Layer {i+1}: {layer.L*100:.1f}cm thick, {layer.DN} nodes")
+            print(f"     - Material: k={layer.k:.2f} W/mK, ρ={layer.rho:.0f} kg/m³, c={layer.c:.0f} J/kgK")
+            print(f"     - Temperature range: {layer_temp.min():.2f}°C ~ {layer_temp.max():.2f}°C")
+            start_idx = end_idx
+        
+        print("=" * 60)
+    
+    def get_results(self, simulation_type='unsteady'):
+        """
+        특정 시뮬레이션 타입의 결과를 반환하는 메서드입니다.
+        
+        Parameters:
+        -----------
+        simulation_type : str
+            반환할 시뮬레이션 유형 ('unsteady' 또는 'pseudo_unsteady')
+            
+        Returns:
+        --------
+        dict or None
+            해당 시뮬레이션의 결과 딕셔너리, 없으면 None
+        """
+        if hasattr(self, 'results') and simulation_type in self.results:
+            return self.results[simulation_type]
+        else:
+            print(f"❌ {simulation_type} 시뮬레이션 결과가 없습니다.")
+            return None
+    
+    def list_available_results(self):
+        """
+        사용 가능한 시뮬레이션 결과 목록을 출력하는 메서드입니다.
+        """
+        if hasattr(self, 'results'):
+            available = list(self.results.keys())
+            print(f"📋 사용 가능한 시뮬레이션 결과: {available}")
+            for sim_type in available:
+                result_keys = list(self.results[sim_type].keys())
+                print(f"   • {sim_type}: {result_keys}")
+        else:
+            print("❌ 아직 실행된 시뮬레이션이 없습니다.")
 
-        print(f"Total discretization nodes: {self.DN}")
-        print(f"Total thickness: {self.thick} m")
-        print(f" ")
-        print(f"Node positions (cm): {self.node_pos_arr}")
-        print(f"Cell surface positions (cm): {self.cell_surf_pos_arr}")
-        print(f" ")
-        print(f"Thermal conductance (W/m2K): {self.K}")
-        print(f"Thermal resistance (m2K/W): {self.R}")
-        print(f"Volumetric heat capacity (J/m3K): {self.C}")
-        print(f"Specific heat capacity (J/kgK): {self.c}")
-
-        print(f"boundary condition: h_c_left = {self.h_c_left}(W/m2K), h_c_right = {self.h_c_right}(W/m2K)")
-        print(f"boundary condition: R_c_left = {self.R_c_left}(m2K/W), R_c_right = {self.R_c_right}(m2K/W)")
-#%%
-# Example usage:
-layer1 = Layer(L=0.10, dx=0.01, k=1, c=800, rho=2000)  # Example layer
-Wall = Construction(layers=[layer1])
-
-dt = 60 #[s] 
-PST = 60 # PS:Pre Simulation[h]
-TST = 72 # TS:Total Simulation[h]
-MST = TST - PST # MS:Main Simulation[h]
-
-tN   = int(TST*c.h2s/dt+2) # Number of time steps +2 (120.0 - 144.0 + dt [h])
-ts_s = np.array([dt*i for i in range(tN)]) # time step list [t1,t2,..., tN]
-ts_m = ts_s*c.s2m; #minute
-ts_h = ts_s*c.s2h; #hour
-
-ts_PST = int(PST*c.h2s/dt) # Number of pre-simulation time steps
-ts_TST = int(TST*c.h2s/dt)+1 # Number of total simulation time steps
-
-LBC = np.array([20 + 10 * math.sin(2*math.pi*n/c.d2h) for n in ts_h])
-# LBC = np.array([30 for _ in ts_h])
-T0 = LBC.copy()
-RBC = np.array([20 for _ in ts_h])
-
-Wall.boundary_layer(15, None) # 좌우측 대류 열전달 계수 디폴트 값은 None으로
-Wall.solve_unsteady_exergy_conduction(T0 = T0, Left_BC=LBC, Right_BC=RBC, T_init=20, dt=dt)
-
-# %%
-# Visualize Wall.T (temperature) and Wall.q (heat flux) using imshow and quiver
-import matplotlib.pyplot as plt
-
-# plt.plot(ts_h, LBC[:], label='Left Boundary Condition')
-# plt.plot(ts_h, RBC[:], label='Right Boundary Condition')
-
-# num_idx = 4
-num_idx_list = [2, 4, 6] # Example node indices to plot
-for num_idx in num_idx_list:
-    plt.plot(ts_h, K2C(Wall.T[:,num_idx]), label=f'Temperature at Node {num_idx}')
-
-
-# print(f"Node max temperature: {K2C(Wall.T[:,num_idx]).max():.2f} °C, min temperature: {K2C(Wall.T[:,num_idx]).min():.2f} °C")
-# plt.plot(ts_h, RBC[:], label='Right Boundary Condition')
-
-plt.legend()
-#%% 
-# plt.plot(ts_h, LBC[:], label='Left Boundary Condition')
-for num_idx in num_idx_list:
-    plt.plot(ts_h, Wall.q[:,num_idx], label=f'Heat Flux at Node {num_idx}')
-plt.legend()
-
-# %%
-print(Wall.R_tot + Wall.R_c_left + Wall.R_c_right)
-print(Wall.R_tot)
-# 30/(Wall.R_tot + Wall.R_c_left + Wall.R_c_right)
-
-# %%
