@@ -23,63 +23,52 @@ def arr2df(arr: np.ndarray) -> pd.DataFrame:
 def df2arr(df: pd.DataFrame) -> np.ndarray:
     return df.values
 
-def calculate_midpoint_matrix(mat: np.ndarray, axis: int) -> np.ndarray:
-    """
-    주어진 행렬의 인접한 행 또는 열 사이의 중간값을 계산합니다.
+def midpoint_interpolate(mat, axis):
 
-    이 함수는 입력 행렬의 연속된 두 요소 사이의 평균값을 계산하여 
-    새로운 행렬을 반환합니다. axis 매개변수에 따라 행 방향 또는 
-    열 방향으로 중간값을 계산할 수 있습니다.
-    
-    엑서지 전도 모델에서 타임스탭의 중간값을 계산하거나 노드간 표면온도를 추출할 때
+    """
+    배열의 연속된 요소들 사이의 행방향의 중점값을 반환합니다.
 
     Parameters:
     -----------
     mat : np.ndarray
-        입력 행렬
+        입력 배열 (1D 또는 2D)
     axis : int
-        중간값 계산 방향 
-        - 0: 행(row) 방향으로 계산
-        - 1: 열(column) 방향으로 계산
-
+        보간할 축 (0: 행 방향, 1: 열 방향)
+        
     Returns:
     --------
     np.ndarray
-        중간값이 계산된 행렬
-
-    Raises:
-    -------
-    ValueError
-        axis가 0 또는 1이 아닌 경우 발생
-
+        중점값이 계산된 배열 (원본보다 해당 축에서 1 작은 크기)
+        
     Examples:
-    ---------
+    -----------
     >>> import numpy as np
-    >>> mat = np.array([[1, 2, 3], [4, 5, 6], [7, 8, 9]])
-    >>> get_half_time(mat, axis=0)
-    array([[2.5, 3.5, 4.5],
-           [5.5, 6.5, 7.5]])
-    """
+    >>> arr = np.array([1, 3, 5, 7])
     
-    if axis == 0:
-        return (mat[:-1, :] + mat[1:, :]) / 2
-    elif axis == 1:
-        return (mat[:, :-1] + mat[:, 1:]) / 2
-    else:
-        raise ValueError("Axis must be 0 or 1")
-
-def half_time(mat,axis):
+    >>> midpoint_interpolate(arr, axis=0)
+    array([2., 4., 6.])
+    
+    >>> mat = np.array([[1, 2, 3],
+    ...                 [4, 5, 6]])
+    
+    >>> midpoint_interpolate(mat, axis=0)
+    array([[2.5, 3.5, 4.5]])
+    
+    >>> midpoint_interpolate(mat, axis=1)
+    array([[1.5, 2.5],
+           [4.5, 5.5]])
+           
+    """
     if mat.ndim == 1:
-        half_time_mat = (mat[:-1]+mat[1:])/2
-
-    if mat.ndim == 2:
+        return (mat[:-1] + mat[1:]) / 2
+    elif mat.ndim == 2:
         if axis == 0:
-            half_time_mat = (mat[:-1,:]+mat[1:,:])/2
-            return half_time_mat
+            return (mat[:-1,:] + mat[1:,:]) / 2
         elif axis == 1:
-            half_time_mat = (mat[:,:-1]+mat[:,1:])/2
+            return (mat[:,:-1] + mat[:,1:]) / 2
+    else:
+        raise ValueError("지원되지 않는 배열 차원입니다.")
 
-    return half_time_mat
     
 #%%
 @dataclass
@@ -358,14 +347,14 @@ class Construction:
         T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
 
         # half time matrix
-        T0_half  = half_time(T0, axis=0) # (tN-1, 1)
-        T_L_half = half_time(T_L, axis=0) # (tN-1, DN)
-        T_R_half = half_time(T_R, axis=0) # (tN-1, DN)
-        T_half   = half_time(T, axis=0) # (tN-1, DN)
+        T0_half  = midpoint_interpolate(T0, axis=0) # (tN-1, 1)
+        T_L_half = midpoint_interpolate(T_L, axis=0) # (tN-1, DN)
+        T_R_half = midpoint_interpolate(T_R, axis=0) # (tN-1, DN)
+        T_half   = midpoint_interpolate(T, axis=0) # (tN-1, DN)
 
-        q_in_half  = half_time(q_in, axis=0) # (tN-1, DN)
-        q_out_half = half_time(q_out, axis=0) # (tN-1, DN)
-        q_half     = half_time(q, axis=0) # (tN-1, DN)
+        q_in_half  = midpoint_interpolate(q_in, axis=0) # (tN-1, DN)
+        q_out_half = midpoint_interpolate(q_out, axis=0) # (tN-1, DN)
+        q_half     = midpoint_interpolate(q, axis=0) # (tN-1, DN)
         
         # Update exergy results
         CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
