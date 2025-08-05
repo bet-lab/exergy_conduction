@@ -69,6 +69,31 @@ def midpoint_interpolate(mat, axis):
     else:
         raise ValueError("지원되지 않는 배열 차원입니다.")
 
+def eliminate_last_row(mat: np.ndarray) -> np.ndarray:
+    """
+    2D 배열의 마지막 행을 제거합니다.
+    비정상상태 엑서지 전도의 경우 마지막 타임스텝에서의 엑서지 물리량을 얻기 위해 데이터를 얻고자 하는 타임스텝보다 하나 더 많은
+    타임스텝에서의 온도와 열류 데이터까지 계산하게됨. 따라서 마지막 행을 제거하여 원하는 타임스텝에 맞게 조정하는 역할을 하는 함수임.
+    
+    pseudo-unsteady 엑서지 전도의 경우, 에너지, 엑서지 계산이 동일 타임스텝에서 동시에 이뤄지므로 애초에 타임스텝의 수를 조절하는
+    경계조건 배열의 크기를 데이터를 얻고자 하는 타임스텝 수에 맞추어 입력하면 됨
+
+    Parameters:
+    -----------
+    mat : np.ndarray
+        입력 배열 (1D or 2D)
+        
+    Returns:
+    --------
+    np.ndarray
+        마지막 행이 제거된 배열
+    """
+    if mat.ndim == 1:
+        return mat[:-1]
+    if mat.ndim == 2:
+        return mat[:-1, :]
+    else:
+        raise ValueError("지원되지 않는 배열 차원입니다.")
     
 #%%
 @dataclass
@@ -81,7 +106,7 @@ class Layer:
 
     def __post_init__(self):
         # Check if L is divisible by dx
-        if not np.isclose(self.L % self.dx, 0, atol=1e-8):
+        if not np.isclose(round(self.L*1000) % round(self.dx*1000), 0):
             raise ValueError(f"L ({self.L}) must be divisible by dx ({self.dx}) without remainder.")
         
         # Number of discretization
@@ -90,7 +115,7 @@ class Layer:
         # Thermal properties of the layer
         self.C = self.c * self.rho  # Volumetric heat capacity [J/m3K]
         self.R = self.dx / self.k  # Thermal resistance [m2K/W]
-        self.K = self.k / self.dx  # Thermal conductance # [W/m2K]
+        self.K = self.k / self.dx  # Thermal conductance [W/m2K]
         self.alpha = self.k / self.C  # Thermal diffusivity [m2/s]
 
 ## 2.5 Building Structure Class
@@ -145,8 +170,10 @@ class Construction:
         self.R_c_right = 1 / self.h_c_right
 
         # Calculate node center positions from left surface [m]
-        self.node_pos_arr = np.array([np.cumsum(self.dx)[i] - self.dx[i]/2 for i in range(self.DN)])*c.m2cm
-        self.cell_surf_pos_arr = np.array([0] + [np.cumsum(self.dx)[i] for i in range(self.DN)])*c.m2cm
+        self.node_pos = np.array([np.cumsum(self.dx)[i] - self.dx[i]/2 for i in range(self.DN)])*c.m2cm
+        self.node_pos_with_BC = np.array([0] + [np.cumsum(self.dx)[i] - self.dx[i]/2 for i in range(self.DN)] + [self.thick])*c.m2cm
+        self.cell_surf_pos = np.array([0] + [np.cumsum(self.dx)[i] for i in range(self.DN)])*c.m2cm
+
         
     def boundary_layer(self, h_c_left=None, h_c_right=None):
         """
@@ -269,7 +296,7 @@ class Construction:
         if len(Left_BC) != len(Right_BC):
             raise ValueError("Left_BC and Right_BC must have the same length.")
         
-        tN = len(Left_BC)  # Number of time steps
+        tN = len(Left_BC) # Number of time steps
         self.tN = tN  # Store for later use
 
         # Initialize temperature arrays
@@ -361,12 +388,12 @@ class Construction:
         
         # Store all results in dictionary
         self.results['unsteady'] = {
-            'T': T,           # Node temperatures [K]
-            'T_L': T_L,       # Left surface temperatures [K]
-            'T_R': T_R,       # Right surface temperatures [K]
-            'q_in': q_in,     # Heat flux in [W/m2]
-            'q_out': q_out,   # Heat flux out [W/m2]
-            'q': q,           # Average heat flux [W/m2]
+            'T': eliminate_last_row(T),           # Node temperatures [K]
+            'T_L': eliminate_last_row(T_L),       # Left surface temperatures [K]
+            'T_R': eliminate_last_row(T_R),       # Right surface temperatures [K]
+            'q_in': eliminate_last_row(q_in),    # Heat flux in [W/m2]
+            'q_out': eliminate_last_row(q_out),   # Heat flux out [W/m2]
+            'q': eliminate_last_row(q),           # Average heat flux [W/m2]
             'T_half': T_half,     # Half-time temperatures [K]
             'T_L_half': T_L_half, # Half-time left surface temperatures [K]
             'T_R_half': T_R_half, # Half-time right surface temperatures [K]
@@ -380,13 +407,13 @@ class Construction:
         }
         
         # For backward compatibility, also set as direct attributes
-        self.T = T
-        self.T_L = T_L
-        self.T_R = T_R
-        self.q = q
-        self.q_in = q_in
-        self.q_out = q_out
-        self.CXcR = CXcR
+        self.T     = eliminate_last_row(T) 
+        self.T_L   = eliminate_last_row(T_L)
+        self.T_R   = eliminate_last_row(T_R)
+        self.q     = eliminate_last_row(q)
+        self.q_in  = eliminate_last_row(q_in)
+        self.q_out = eliminate_last_row(q_out)
+        self.CXcR  = CXcR
             
     def solve_pseudo_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray): # --------------(08.02 작업)
         """
@@ -458,8 +485,8 @@ class Construction:
             T_intf[n, :] = T_surf_left[n, 0] - q[n,0] * R_cumsum
 
         # Heat flux arrays
-        q_intf = np.tile(q, (tN, self.DN + 1)) # (tN, DN+1)
-        q_node = np.tile(q, (tN, self.DN)) # (tN, DN)
+        q_intf = np.tile(q, (1, self.DN + 1)) # (tN, DN+1)
+        q_node = np.tile(q, (1, self.DN)) # (tN, DN)
 
         # Interface temperatures
         T_intf_BC = np.concatenate((T_surf_left, T_intf), axis=1) # (tN, DN+1)
@@ -555,7 +582,7 @@ class Construction:
         # 각 노드별 온도 범위
         for i in range(self.DN):
             node_temp = T_celsius[:, i]
-            print(f"   • Node {i+1:2d} ({self.node_pos_arr[i]:5.1f}cm): {node_temp.min():6.2f}°C ~ {node_temp.max():6.2f}°C")
+            print(f"   • Node {i+1:2d} ({self.node_pos[i]:5.1f}cm): {node_temp.min():6.2f}°C ~ {node_temp.max():6.2f}°C")
         print()
         
         # 열류 분석
@@ -594,6 +621,7 @@ class Construction:
         
         print("=" * 60)
     
+    # 딱히 쓸모 없어보임 ===================================================================
     def get_results(self, simulation_type='unsteady'):
         """
         특정 시뮬레이션 타입의 결과를 반환하는 메서드입니다.
