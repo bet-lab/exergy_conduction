@@ -8,6 +8,7 @@ from matplotlib.colors import LogNorm
 from scipy.interpolate import interp2d
 from matplotlib.ticker import LogLocator, ScalarFormatter, FuncFormatter
 import os
+
 warnings.filterwarnings("ignore")
 
 # function
@@ -120,7 +121,7 @@ material_dict = {
 def get_error_rate(k, C):
     return Z_df.iloc[int((k-min_k)*100), int((C-min_C)*100)]
 
-get_error_rate(10, 4)
+get_error_rate(10, 1)
 
 for key in material_dict: # print the error rate of the systems
     print(material_dict[key]['name'], round(get_error_rate(material_dict[key]['k'],material_dict[key]['C']),4))
@@ -161,7 +162,8 @@ for ridx in range(nrow):
         norm = mcolors.Normalize(vmin = 0, vmax = 90) # colorbar limit
         ef = ax[ridx,cidx].imshow(Z_lst[idx], aspect='auto', extent=[xmin[idx]-int_C/2,xmax[idx]+int_C/2,
                                                                      ymin[idx]-int_k/2,ymax[idx]+int_k/2], 
-                            cmap='Blue9', norm=norm,origin="lower") # "GnBu", "Blue9", "Blue7", "Green5", BuGn
+                            cmap='dm.Blues9', norm=norm,origin="lower") # "GnBu", "Blue9", "Blue7", "Green5", BuGn
+
         
         # ax[ridx,cidx].axhline(0.1, color=tw_colors['amber'][400], linestyle='-', linewidth=0.5) # 0.1 W/mK
         # ax[ridx,cidx].axhline(2.5, color=tw_colors['amber'][400], linestyle='-', linewidth=0.5) # 2.5 W/mK
@@ -175,7 +177,7 @@ for ridx in range(nrow):
         contour_num2 = len(contour_level2)
 
         contour_linewidths = [0.2]*contour_num1 + [0.8] + [0.2]*contour_num2
-        colors = ['0.15']*contour_num1 + [tw_colors['red'][500]] + ['0.15']*contour_num2
+        colors = ['0.15']*contour_num1 + ['dm.red5'] + ['0.15']*contour_num2
         contour = ax[ridx,cidx].contour(X, Y, Z_lst[idx], levels=contour_levels, colors=colors, linewidths=contour_linewidths)
         ax[ridx,cidx].clabel(contour, inline=True, fontsize=clabel_fs, fmt = custom_format)
         

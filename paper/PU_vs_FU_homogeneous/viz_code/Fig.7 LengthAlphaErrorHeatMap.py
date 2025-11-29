@@ -1,13 +1,10 @@
 import matplotlib.pyplot as plt
 import matplotlib.ticker as ticker
 import warnings
-import proplot as pplt
 import numpy as np
 import pandas as pd
 import matplotlib.colors as mcolors
-from scipy.interpolate import interp2d
 import os
-from tailwind_colors import tw_colors
 warnings.filterwarnings("ignore")
 
 def cm2in(cm):
@@ -51,18 +48,18 @@ max_alp = 5
 alp_int = 0.1
 
 # read the csv file
-file_path = "../Data"
+file_path = "../data"
 filename = "LenAlp_Error"
 Z = pd.read_csv(file_path + '/' + filename + '.csv') # read the csv file
 
 # interpolate the data
 x = np.linspace(min_L,max_L,Z.shape[1])
 y = np.linspace(min_alp,max_alp,Z.shape[0])
-f = interp2d(x, y, Z, kind='quintic')
+# f = interp2d(x, y, Z, kind='quintic')
 
 X = np.linspace(min_L,max_L,300)
 Y = np.linspace(min_alp,max_alp,300)
-Z_interped = f(X,Y)
+# Z_interped = f(X,Y)
 
 # system dictionary
 system_dict = {
@@ -76,7 +73,7 @@ def get_error_rate(L,alp):
 for key in system_dict: # print the error rate of the systems
     print(system_dict[key]['name'], round(get_error_rate(system_dict[key]['L'],system_dict[key]['alp']),1))
 
-get_error_rate(20, 1)
+get_error_rate(10, 1)
 
 
 
