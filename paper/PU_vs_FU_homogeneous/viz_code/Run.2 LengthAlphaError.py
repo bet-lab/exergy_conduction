@@ -1,82 +1,22 @@
+"""
+Run script to calculate percentage error between unsteady-state and pseudo-unsteady-state 
+exergy consumption for different system lengths (L) and thermal diffusivity (alpha) values.
+
+This script fixes thermal conductivity k=1 W/mK and varies thermal diffusivity by adjusting
+volumetric heat capacity C = k/alpha.
+"""
+
 import numpy as np
 import pandas as pd
 import math
-import matplotlib.pyplot as plt
 from tqdm import tqdm
-from construction import SetLayer, SetConstruction
-
-
-
-
-
+import exergy_conduction as exc
 
 # File path
 file_path = "../Data/"
 file_name = "kCErr.csv"
 
-
-
-
-
-# Function
-def D2K(Degree): #Degree to Kelvin
-    Kelvin = Degree + 273.15
-    return Kelvin
-def K2D(Kelvin): #Kelvin to Degree
-    Degree = Kelvin - 273.15
-    return Degree
-def arr2df(arr): # Array to DataFrame
-    df = pd.DataFrame(arr)
-    return df
-def cm2in(cm): # cm to inch
-    inch = cm/2.54
-    return inch
-
-def half_time_vector(vec):
-    half_time_vec = (vec[:-1]+vec[1:])/2
-    return half_time_vec
-
-def half_time_matrix(mat,axis):
-    if axis == 0:
-        half_time_mat = (mat[:-1,:]+mat[1:,:])/2
-        return half_time_mat
-    elif axis == 1:
-        half_time_mat = (mat[:,:-1]+mat[:,1:])/2
-        return half_time_mat
-
-def TDMA(Construction, T, T_L, T_R, t):
-    N = Construction.N
-    dx, dx_L, dx_R = Construction.dx()
-    K, K_L, K_R = Construction.K()
-    C = Construction.C()
-    a_list = [-t*K_L[i] for i in range(N)]
-    b_list = [2*dx[i]*C[i]+t*K_L[i]+t*K_R[i] for i in range(N)]
-    c_list = [-t*K_R[i] for i in range(N)]
-
-    # Set A matrix
-    A = np.zeros((N, N))
-    np.fill_diagonal(A[1:], a_list[1:])
-    np.fill_diagonal(A[:], b_list[:])
-    np.fill_diagonal(A[:, 1:], c_list[:-1])
-    A_inv = np.linalg.inv(A)
-
-    # Set B matrix
-    B = []
-    for i in range(1,N-1):
-        B.append([t*K_L[i]*T[i-1]+(2*dx[i]*C[i]-t*K_L[i]-t*K_R[i])*T[i]+t*K_R[i]*T[i+1]])
-    B.insert(0,[2*t*K_L[0]*T_L[0]+(2*dx[0]*C[0]-t*K_L[0]-t*K_R[0])*T[0]+t*K_R[0]*T[1]])
-    B.append([t*K_L[N-1]*T[N-2]+(2*dx[N-1]*C[N-1]-t*K_L[N-1]-t*K_R[N-1])*T[N-1]+2*t*K_R[N-1]*T_R[N-1]])
-    
-    # Calculate next time step temperature
-    T_new = [np.dot(A_inv, B)[i,0] for i in range(N)]
-    return np.array(T_new)
-
-
-
-
-# ConstatN
-
-# Unit change 
+# Unit conversion constants
 d2h = 24
 h2m = 60
 h2s = 3600
@@ -85,162 +25,128 @@ m2s = 60
 s2m = 1/60
 m2cm = 100
 
-
 # Time variable
-dt = 10 #[s] 
-PST = 120 #PS:Pre Simulation[h]
-EST = 144 #TS:Total Simulation[h]
+dt = 10  # Time step [s] 
+PST = 120  # Pre Simulation Time [h]
+EST = 144  # End Simulation Time [h]
 
-tN = int(EST*h2s/dt+1) # Number of time steps 
-dt_lst_sec = np.array([dt*i for i in range(tN)]) #time step list [t1,t2,..., tN]
-dt_lst_min = dt_lst_sec*s2m; #minute
-dt_lst_hour = dt_lst_sec*s2h; #hour
+tN = int(EST*h2s/dt+1)  # Number of time steps 
+dt_lst_sec = np.array([dt*i for i in range(tN)])  # Time step list [t1,t2,..., tN]
+dt_lst_min = dt_lst_sec*s2m  # Minute
+dt_lst_hour = dt_lst_sec*s2h  # Hour
 
-N_PST = int(PST*h2s/dt) # Number of pre-simulation time steps
-N_EST = int(EST*h2s/dt) # Number of total simulation time steps
-
+N_PST = int(PST*h2s/dt)  # Number of pre-simulation time steps
+N_EST = int(EST*h2s/dt)  # Number of total simulation time steps
 
 # Calculation condition
-T_init = D2K(20) 
-LBC = np.array([(D2K(20 + 10*(math.sin(2*math.pi*n/d2h)))) for n in dt_lst_hour])
-RBC = np.array([(D2K(20)) for _ in dt_lst_hour])
-
+T_init = 20  # Initial temperature [°C]
+# Left boundary condition: sinusoidal temperature variation
+LBC = np.array([20 + 10*(math.sin(2*math.pi*n/d2h)) for n in dt_lst_hour])  # [°C]
+RBC = np.array([20 for _ in dt_lst_hour])  # Right boundary condition [°C]
 
 # System thermal diffusivity [m^2/s] 
 min_alp = 0.1e-6 
 max_alp = 5.0e-6 
 int_alp = 0.1e-6
-alp_arr = np.arange(min_alp,max_alp,int_alp) #Thermal diffusivity
+alp_arr = np.arange(min_alp, max_alp, int_alp)  # Thermal diffusivity
 Nalp = len(alp_arr)
 
-
-# System thermal conductivity [W/mK]
-k_val = 1 # Thermal conductivity [W/mK]
+# System thermal conductivity [W/mK] (fixed)
+k_val = 1  # Thermal conductivity [W/mK]
 k_arr = np.array([k_val for _ in range(Nalp)]) 
-C_arr = k_arr/alp_arr # Volumetric heat capacity
-NC = len(C_arr) #Number of thermal conductivity
+C_arr = k_arr/alp_arr  # Volumetric heat capacity [J/m^3K]
+NC = len(C_arr)  # Number of thermal conductivity values
 
 # System length [m]
-min_L = 0.02 #Minimum length[m]
-max_L = 0.5 #Maximum length[m]
-L_int = 0.01 #int length[m]
-del_x = 0.01 
-L_arr = np.arange(min_L,max_L+L_int,L_int)
-L_arr = np.round(L_arr,2)
+min_L = 0.02  # Minimum length [m]
+max_L = 0.5  # Maximum length [m]
+L_int = 0.01  # Length interval [m]
+del_x = 0.01  # Spatial discretization [m]
+L_arr = np.arange(min_L, max_L+L_int, L_int)
+L_arr = np.round(L_arr, 2)
 NL = len(L_arr)
 
 # Data saving matrix
 x = L_arr
 y = alp_arr
 x_pos, y_pos = np.meshgrid(x, y)
-XcErr = np.zeros((Nalp,NL))
+XcErr = np.zeros((Nalp, NL))
 
+# Check before run
+output_template = "{:<25}:{:>25} {:>7}"  # 25 spaces to the left, 10 spaces to the right
+print(output_template.format("k", f'{k_val}', "[W/mK]"))  # check k
+print(output_template.format("C", f'[{round(C_arr[0])}, {round(C_arr[-1])}]', "[J/m3K]"))  # check C
+print(output_template.format("alp", f'[{round(alp_arr[0],8)}, {round(alp_arr[-1],8)}]', '[m2/s]'))  # check array
+print(output_template.format("L", f'[{round(L_arr[0],2)}, {round(L_arr[-1],2)}]', '[m]'))  # check array
+print(output_template.format("dx", f'{del_x}', '[m]'))  # check dx
+print(output_template.format("Time step", f'{dt}', '[s]'))  # check time step
+print(output_template.format("Calculation period", f'[{PST}, {EST}]', '[h]'))  # check total simulation time
+print(output_template.format("Number of time steps", f'{tN}', '[-]'))  # check number of time steps
 
-# Check befor run
-output_template = "{:<25}:{:>25} {:>7}" # 25 spaces to the left, 10 spaces to the right
-print(output_template.format("k",f'{k_val}',"[W/mK]")) # check k
-print(output_template.format("C",f'[{round(C_arr[0])}, {round(C_arr[-1])}]',"[J/m3K]"))# check C
-print(output_template.format("alp",f'[{round(alp_arr[0],8)}, {round(alp_arr[-1],8)}]','[m2/s]')) # check array
-print(output_template.format("L",f'[{round(L_arr[0],2)}, {round(L_arr[-1],2)}]', '[m]')) # check array
-print(output_template.format("dx",f'{del_x}', '[m]')) # check dx
-print(output_template.format("Time step",f'{dt}', '[s]')) # check time step
-print(output_template.format("Calculation period",f'[{PST}, {EST}]', '[h]')) # check total simulation time
-print(output_template.format("Number of time steps",f'{tN}', '[-]')) # check number of time steps
-
-
-# Run
-original_csv = pd.read_csv("kCErr1.csv")
-for alp_idx in tqdm(range(Nalp)): #ThermalDiffusivity(y axis)
-    # print(f"Thermal diffusivity : {alp[alp_idx]}")
-    for Lidx in range(NL): #L(x axis)   
-
-        # Define system
-        Layer = SetLayer(L=L_arr[Lidx], 
-                        dx = del_x,
-                        k=k_arr[alp_idx], 
-                        C=C_arr[alp_idx],
+# Run simulation
+for alp_idx in tqdm(range(Nalp)):  # Thermal diffusivity loop (y axis)
+    for Lidx in range(NL):  # System length loop (x axis)
+        # Convert volumetric heat capacity C to specific heat capacity c and density rho
+        # Assuming density rho = 1000 kg/m^3 (typical for many materials)
+        rho = 1000  # Density [kg/m^3]
+        c = C_arr[alp_idx] / rho  # Specific heat capacity [J/kgK]
+        
+        # Create Layer using exergy_conduction library
+        Layer = exc.Layer(
+            L=L_arr[Lidx], 
+            dx=del_x,
+            k=k_arr[alp_idx], 
+            c=c,
+            rho=rho
         ) 
-
-        # Set construction
-        Construction = SetConstruction(Layer)
-        N = Construction.N #Number of nodes
-
-        # Define system parameters
-        K, K_L, K_R = Construction.K()
-        dx, dx_L, dx_R = Construction.dx()
-        C = Construction.C()
-        K_tot = Construction.K_tot()
-        R_tot = Construction.R_tot()
-
-
-        # Base vector and matrix 
-        Vector = np.array([None for _ in range(tN)])
-        Matrix = np.full((tN, N), None).astype(float)
-
-        T_L, T, T_R = Matrix.copy(), Matrix.copy(), Matrix.copy() #Temperature
-        q_in, q, q_out = Matrix.copy(), Matrix.copy(), Matrix.copy() #Heatflux
         
-
-        # Initial Temperature, boundary condition
-        T_init = D2K(20) 
-        T, T_L, T_R = Matrix.copy(), Matrix.copy(), Matrix.copy()
-        T[0,:], T_L[0,:], T_R[0,:] = T_init, T_init, T_init
-
-        T_L[:,0] = LBC[:]
-        T_R[:,N-1] = RBC[:]
-        T0 = T_L[:,0].copy()
-        T0 = T0.reshape(len(T0),1)
+        # Create Construction
+        Construction = exc.Construction([Layer])
         
-        q_in[0,:], q[0,:], q_out[0,:] = 0, 0, 0
+        # Run unsteady-state exergy conduction simulation
+        Construction.solve_unsteady_exergy_conduction(
+            T0=LBC,  # Environment temperature [°C]
+            Left_BC=LBC,
+            Right_BC=RBC,
+            T_init=T_init,
+            dt=dt
+        )
         
+        # Run pseudo-unsteady-state exergy conduction simulation
+        Construction.solve_pseudo_unsteady_exergy_conduction(
+            T0=LBC,
+            Left_BC=LBC,
+            Right_BC=RBC
+        )
         
-        # TDMA
-        for n in range(tN-1):
-
-            # Temperature
-            T[n+1,:] = TDMA(Construction, T[n,:], T_L[n,:], T_R[n,:], dt) #Calculate next time step temperature
-            T_L[n+1,1:] = T[n+1,:-1] + (T[n+1,1:] - T[n+1,:-1]) * (dx[:-1] / (dx[:-1] + dx[1:]))
-            T_R[n+1,:-1] = T[n+1,:-1] + (T[n+1,1:] - T[n+1,:-1]) * (dx[:-1] / (dx[:-1] + dx[1:]))
-
-            # Heatflux
-            q_in[n+1,1:] = K_L[1:]*(T[n+1,:-1] - T[n+1,1:])
-            q_in[n+1,0] = K_L[0]*(T_L[n+1,0] - T[n+1,0])
-            q_out[n+1,:-1] = K_R[:-1]*(T[n+1,:-1] - T[n+1,1:])
-            q_out[n+1,-1] = K_R[-1]*(T[n+1,-1] - T_R[n+1,-1])
-            q[n+1,:] = (q_in[n+1,:] + q_out[n+1,:])/2
-
-
-        # Define half time step values
-        T_L_hf = half_time_matrix(T_L, axis=0)
-        T_hf = half_time_matrix(T, axis=0)
-        T_R_hf = half_time_matrix(T_R, axis=0)
-
-        T0_hf = half_time_matrix(T0,axis=0)
-
-        q_in_hf = half_time_matrix(q_in, axis=0)
-        q_hf = half_time_matrix(q, axis=0)
-        q_out_hf = half_time_matrix(q_out, axis=0)
-
-        # Define steady-state exergy values (Dynamic)
-        q_tot = K_tot*(T_L[:,0] - T_R[:,N-1]) #Total heat flux 
-        D_XcR  = R_tot*(q_tot**2/(T_L[:,0]*T_R[:,N-1]))*T0[:,0] #Exergy consumption R
-        D_XcR = D_XcR[N_PST:]
-        D_Xc = np.sum(D_XcR,axis=0)*dt #Time integrated exergy consumption
-
-
-        # Exergy
-        U_CXcR= (1/K)*(T0_hf*(q_hf/T_hf)**2) #Exergy consumption R
-        U_CXcR = U_CXcR[N_PST:,:]
-        U_XcR = np.sum(U_CXcR,axis=1) #Spacially integrated exergy consumption
-        U_Xc = np.sum(U_XcR,axis=0)*dt #Time integrated exergy consumption
-
+        # Get unsteady-state exergy consumption rate [W/m^2]
+        U_CXcR = Construction.results['unsteady']['CXcR']
         
-
-        # PercetNage Err
-        Err = np.abs((U_Xc-D_Xc)/U_Xc)*100 #Exergy consumption percetNage Err
-        XcErr[alp_idx,Lidx] = Err
+        # Extract data after pre-simulation period
+        U_CXcR = U_CXcR[N_PST:, :]
+        
+        # Spatially integrated exergy consumption rate [W/m^2]
+        U_XcR = np.sum(U_CXcR, axis=1)
+        
+        # Time integrated exergy consumption [J/m^2]
+        U_Xc = np.sum(U_XcR) * dt
+        
+        # Get pseudo-unsteady-state exergy consumption rate [W/m^2]
+        D_CXcR = Construction.results['pseudo_unsteady']['CXcR']
+        
+        # Extract data after pre-simulation period (pseudo-unsteady uses same time steps)
+        D_CXcR = D_CXcR[N_PST:N_EST, :]
+        
+        # Spatially integrated exergy consumption rate [W/m^2]
+        D_XcR = np.sum(D_CXcR, axis=1)
+        
+        # Time integrated exergy consumption [J/m^2]
+        D_Xc = np.sum(D_XcR) * dt
+        
+        # Calculate percentage error
+        Err = np.abs((U_Xc - D_Xc) / U_Xc) * 100  # Exergy consumption percentage error
+        XcErr[alp_idx, Lidx] = Err
 
 # Save the data
 df = pd.DataFrame(XcErr)
 df.to_csv(file_path+file_name, index=False, header=False)
-
