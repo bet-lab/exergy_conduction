@@ -1,10 +1,10 @@
 # Exergy Conduction
 
-A Python library for simulating one-dimensional exergy conduction through multi-layer building constructions. This library provides tools for analyzing thermal performance and exergy consumption in building envelopes using both unsteady-state and pseudo-unsteady-state methods.
+A Python library for simulating one-dimensional heat conduction and exergy conduction through multi-layer solid materials. This library provides tools for analyzing thermal performance and exergy consumption in solid materials using both unsteady-state and pseudo-unsteady-state methods.
 
 ## Overview
 
-The `exergy-conduction` library enables detailed thermal and exergy analysis of building construction assemblies. It solves transient heat conduction problems using the Tri-Diagonal Matrix Algorithm (TDMA) and calculates exergy consumption rates throughout the construction layers.
+The `exergy-conduction` library enables detailed thermal and exergy analysis of multi-layer solid assemblies. It solves transient heat conduction problems using the Tri-Diagonal Matrix Algorithm (TDMA) and calculates exergy consumption rates throughout the material layers.
 
 ### Key Concepts
 
@@ -14,7 +14,7 @@ The `exergy-conduction` library enables detailed thermal and exergy analysis of 
 
 ## Features
 
-- **Multi-Layer Construction Modeling**: Define complex building assemblies with multiple material layers
+- **Multi-Layer Material Modeling**: Define complex multi-layer assemblies with multiple material layers
 - **Unsteady-State Simulation**: Transient heat conduction analysis with thermal mass effects
 - **Pseudo-Unsteady-State Simulation**: Steady-state analysis at each time step
 - **Flexible Boundary Conditions**: Support for fixed temperature and convection boundary conditions
@@ -60,84 +60,84 @@ concrete = Layer(
     rho=2400        # Density [kg/m³]
 )
 
-# Create construction
-wall = Construction(layers=[concrete])
+# Create multi-layer assembly
+assembly = Construction(layers=[concrete])
 
 # Define boundary conditions (24 hours, hourly data)
 hours = 24
-T_outdoor = np.array([5.0] * hours)  # Constant outdoor temperature [°C]
-T_indoor = np.array([20.0] * hours)  # Constant indoor temperature [°C]
-T_env = np.array([10.0] * hours)     # Environment temperature for exergy [°C]
+T_left = np.array([5.0] * hours)   # Left boundary temperature [°C]
+T_right = np.array([20.0] * hours)  # Right boundary temperature [°C]
+T_env = np.array([10.0] * hours)    # Environment temperature for exergy [°C]
 T_initial = 12.5                     # Initial temperature [°C]
 dt = 3600                            # Time step: 1 hour [s]
 
 # Run unsteady-state simulation
-wall.solve_unsteady_exergy_conduction(
+assembly.solve_unsteady_exergy_conduction(
     T0=T_env,
-    Left_BC=T_outdoor,
-    Right_BC=T_indoor,
+    Left_BC=T_left,
+    Right_BC=T_right,
     T_init=T_initial,
     dt=dt
 )
 
 # Access results
-results = wall.results['unsteady']
+results = assembly.results['unsteady']
 temperatures = results['T']          # Node temperatures [K]
 heat_flux = results['q']             # Heat flux [W/m²]
 exergy_consumption = results['CXcR']  # Exergy consumption rate [W/m²]
 
 # Print simulation summary
-wall.print_simulation_summary('unsteady')
+assembly.print_simulation_summary('unsteady')
 ```
 
-### Example 2: Multi-Layer Construction with Convection Boundaries
+### Example 2: Multi-Layer Assembly with Convection Boundaries
 
 ```python
 import numpy as np
 from exergy_conduction.main import Layer, Construction
 
 # Define multiple layers
-exterior_plaster = Layer(L=0.02, dx=0.01, k=0.7, c=1000, rho=1800)
-insulation = Layer(L=0.10, dx=0.01, k=0.04, c=1030, rho=30)
-concrete = Layer(L=0.15, dx=0.01, k=1.4, c=880, rho=2400)
-interior_plaster = Layer(L=0.02, dx=0.01, k=0.7, c=1000, rho=1800)
+layer1 = Layer(L=0.02, dx=0.01, k=0.7, c=1000, rho=1800)
+layer2 = Layer(L=0.10, dx=0.01, k=0.04, c=1030, rho=30)
+layer3 = Layer(L=0.15, dx=0.01, k=1.4, c=880, rho=2400)
+layer4 = Layer(L=0.02, dx=0.01, k=0.7, c=1000, rho=1800)
 
-# Create multi-layer construction
-wall = Construction(layers=[
-    exterior_plaster,
-    insulation,
-    concrete,
-    interior_plaster
+# Create multi-layer assembly
+assembly = Construction(layers=[
+    layer1,
+    layer2,
+    layer3,
+    layer4
 ])
 
 # Set convection boundary conditions
-wall.boundary_layer(
-    h_c_left=25.0,   # Outdoor convection coefficient [W/m²K]
-    h_c_right=8.0    # Indoor convection coefficient [W/m²K]
+assembly.boundary_layer(
+    h_c_left=25.0,   # Left boundary convection coefficient [W/m²K]
+    h_c_right=8.0    # Right boundary convection coefficient [W/m²K]
 )
 
 # Define time-varying boundary conditions
 hours = 24
 time = np.arange(hours)
-T_outdoor = 10 + 5 * np.sin(2 * np.pi * time / 24)  # Sinusoidal outdoor temp [°C]
-T_indoor = np.array([22.0] * hours)                  # Constant indoor temp [°C]
-T_env = np.array([12.0] * hours)                    # Environment temp [°C]
-T_initial = 15.0                                     # Initial temp [°C]
-dt = 3600                                            # 1 hour time step [s]
+T_left = 10 + 5 * np.sin(2 * np.pi * time / 24)  # Sinusoidal left boundary temp [°C]
+T_right = np.array([22.0] * hours)                # Constant right boundary temp [°C]
+T_env = np.array([12.0] * hours)                  # Environment temp [°C]
+T_initial = 15.0                                   # Initial temp [°C]
+dt = 3600                                          # 1 hour time step [s]
 
 # Run simulation
-wall.solve_unsteady_exergy_conduction(
+assembly.solve_unsteady_exergy_conduction(
     T0=T_env,
-    Left_BC=T_outdoor,
-    Right_BC=T_indoor,
+    Left_BC=T_left,
+    Right_BC=T_right,
     T_init=T_initial,
     dt=dt
 )
 
 # Access layer-specific results
-print(f"Total thickness: {wall.thick:.3f} m")
-print(f"Total thermal resistance: {wall.R_tot:.4f} m²K/W")
-print(f"Number of discretization nodes: {wall.DN}")
+print(f"Total thickness: {assembly.thick:.3f} m")
+print(f"Total thermal resistance: {assembly.R_tot:.4f} m²K/W")
+print(f"Number of discretization nodes: {assembly.DN}")
 ```
 
 ### Example 3: Pseudo-Unsteady-State Simulation
@@ -146,28 +146,28 @@ print(f"Number of discretization nodes: {wall.DN}")
 import numpy as np
 from exergy_conduction.main import Layer, Construction
 
-# Define construction
+# Define material layer
 concrete = Layer(L=0.2, dx=0.01, k=1.4, c=880, rho=2400)
-wall = Construction(layers=[concrete])
+assembly = Construction(layers=[concrete])
 
 # Set convection boundaries
-wall.boundary_layer(h_c_left=25.0, h_c_right=8.0)
+assembly.boundary_layer(h_c_left=25.0, h_c_right=8.0)
 
 # Define boundary conditions
 hours = 24
-T_outdoor = 10 + 5 * np.sin(2 * np.pi * np.arange(hours) / 24)
-T_indoor = np.array([22.0] * hours)
+T_left = 10 + 5 * np.sin(2 * np.pi * np.arange(hours) / 24)
+T_right = np.array([22.0] * hours)
 T_env = np.array([12.0] * hours)
 
 # Run pseudo-unsteady simulation
-wall.solve_pseudo_unsteady_exergy_conduction(
+assembly.solve_pseudo_unsteady_exergy_conduction(
     T0=T_env,
-    Left_BC=T_outdoor,
-    Right_BC=T_indoor
+    Left_BC=T_left,
+    Right_BC=T_right
 )
 
 # Access results
-results = wall.results['pseudo_unsteady']
+results = assembly.results['pseudo_unsteady']
 temperatures = results['T']              # Node temperatures [K]
 interface_temps = results['T_intf_BC']   # Interface temperatures [K]
 heat_flux = results['q']                 # Heat flux [W/m²]
@@ -216,7 +216,7 @@ Remove the last row from an array. Used for adjusting results when extra time st
 
 ### Layer Class
 
-Represents a single material layer in a construction assembly.
+Represents a single material layer in a multi-layer solid assembly.
 
 #### Parameters
 
@@ -244,7 +244,7 @@ print(f"Number of nodes: {layer.DN}")
 
 ### Construction Class
 
-Represents a multi-layer construction assembly with methods for thermal and exergy analysis.
+Represents a multi-layer solid assembly with methods for thermal and exergy analysis.
 
 #### Initialization
 
@@ -253,7 +253,7 @@ Construction(layers: List[Layer])
 ```
 
 **Parameters:**
-- `layers`: List of `Layer` objects in order from exterior to interior
+- `layers`: List of `Layer` objects in order from left to right
 
 #### Properties (Auto-calculated)
 
@@ -276,7 +276,7 @@ Set convection heat transfer coefficients at boundaries.
 - `h_c_left` (float, optional): Left boundary convection coefficient [W/m²K]. Default: `None` (infinite, fixed temperature)
 - `h_c_right` (float, optional): Right boundary convection coefficient [W/m²K]. Default: `None` (infinite, fixed temperature)
 
-**Note:** When convection coefficients are set, boundary conditions represent air node temperatures rather than surface temperatures.
+**Note:** When convection coefficients are set, boundary conditions represent fluid/air node temperatures rather than surface temperatures. This is applicable to any convective heat transfer scenario, not limited to air.
 
 ##### `solve_unsteady_exergy_conduction(T0, Left_BC, Right_BC, T_init, dt)`
 
@@ -408,13 +408,13 @@ List all available simulation results.
    - `h_c_left` and `h_c_right` are set to infinity.
 
 2. **Convection Boundaries**:
-   - When convection coefficients are specified, boundary conditions represent air node temperatures.
+   - When convection coefficients are specified, boundary conditions represent fluid/air node temperatures.
    - Surface temperatures are calculated considering convection resistance.
-   - The relationship: `T_surface = f(T_air, T_node, R_convection, R_construction)`
+   - The relationship: `T_surface = f(T_fluid, T_node, R_convection, R_material)`
 
 ### Unsteady vs Pseudo-Unsteady Methods
 
-- **Unsteady-State**: Considers thermal mass effects. Temperature changes propagate through the construction over time. Requires initial temperature and time step. More computationally intensive but physically accurate for transient analysis.
+- **Unsteady-State**: Considers thermal mass effects. Temperature changes propagate through the material over time. Requires initial temperature and time step. More computationally intensive but physically accurate for transient analysis.
 
 - **Pseudo-Unsteady-State**: Assumes steady-state at each time step. No thermal mass effects. Faster computation but less accurate for rapid temperature changes. Suitable for quasi-steady conditions.
 
@@ -434,12 +434,3 @@ Results are stored in two ways:
 
 The TDMA solver implementation follows:
 - Reference: https://doi.org/10.1016/j.ijheatmasstransfer.2017.09.057 [Appendix B - Eq.(B7)]
-
-## License
-
-[Add your license information here]
-
-## Author
-
-Habin Jo (habinjo0608@gmail.com)
-
