@@ -43,6 +43,44 @@ Or install from the project directory:
 pip install -e .
 ```
 
+## Regression and dependency checks
+
+Run the same commands as GitHub Actions from the repository root with uv 0.12.9.
+
+```bash
+uv run --no-project --python 3.12 scripts/check.py locked 3.12
+uv run --no-project --python 3.12 scripts/check.py candidate 3.12
+uv run --no-project --python 3.12 scripts/check.py probe 3.15
+```
+
+The first Python version runs the script. The last argument selects the interpreter under
+test and also accepts its executable path. Each invocation uses a fresh environment with
+single-threaded numerical and install settings. It prints the full installed versions,
+verifies dependency compatibility and the dartwork-mpl Git revision, checks the installed
+package import, and renders a small heatmap with the research plotting style. The TDMA
+suite reports maximum absolute deviations for 99 stationary profiles and one transient
+Crank–Nicolson mode.
+
+- **Locked CI** verifies that `uv.lock` matches the project metadata and installs it with a
+  non-editable project build. Pull requests to `main` run Python 3.12 and 3.14. Changes
+  outside `README.md` and `docs/` also run 3.13. Pushes to `main`, weekly runs and published
+  releases run all three.
+- **Stable dependency candidates** resolve the highest compatible stable versions under
+  the project's production requirements on Python 3.12–3.14. They use the existing
+  dartwork-mpl Git URL and commit. Weekly and manually dispatched runs report the
+  versions or the point of failure in the job log and retain logs from the check step.
+- **CPython 3.15 preflight** checks the existing lock in the weekly and manually dispatched
+  compatibility workflow. Install stable CPython 3.15 before running this check locally.
+  Interpreter setup, installation and regression failures appear in the preflight job.
+  The supported pull-request matrix covers 3.12–3.14.
+
+Dependabot proposes grouped monthly `uv.lock` updates. Locked CI rejects changes outside
+the lockfile on Dependabot pull requests and checks the protected dartwork-mpl Git URL and
+commit on every run. Review the Python minimum annually against CPython's release
+lifecycle, scientific dependency availability, and downstream environments. Evaluate a
+change to the minimum with locked installs and regression runs before editing
+`requires-python` and the CI matrix.
+
 ## Usage Examples
 
 ### Example 1: Single-Layer Construction - Unsteady-State Simulation
