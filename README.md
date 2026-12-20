@@ -26,7 +26,7 @@ The `exergy-conduction` library enables detailed thermal and exergy analysis of 
 
 ### Requirements
 
-- Python >= 3.11
+- Python >= 3.12
 - NumPy >= 2.3.2
 - Pandas >= 2.3.1
 - tqdm >= 4.67.1
