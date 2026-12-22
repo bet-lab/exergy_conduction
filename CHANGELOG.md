@@ -21,6 +21,10 @@ Changes that affect numerical results, printed values or installation.
   NumPy zero for a coefficient or a property used as a divisor now raises
   `ZeroDivisionError`, as a Python zero already did. Lists and pandas Series are read in stored
   order like arrays; the former code looked up the integer labels of a boundary Series.
+- `solve_unsteady_exergy_conduction` accepts `method="exact"`, which integrates the discretized
+  wall over each step without a time-stepping error. The default stays `"crank-nicolson"`. The
+  unsteady results name their method in the new entry `method`, and the printed summary shows
+  it.
 - `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
   range set by the initial and boundary temperatures.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It

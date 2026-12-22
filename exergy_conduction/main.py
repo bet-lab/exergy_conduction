@@ -1,12 +1,12 @@
 #%%
 import numpy as np
 import pandas as pd
-from tqdm import tqdm
 from typing import List
 from dataclasses import dataclass
 import warnings
 # import calc_util as cu
 from . import calc_util as cu
+from . import time_steps
 import math
 
 
@@ -236,9 +236,9 @@ class Construction:
             다음 시간 단계의 온도 배열
         """
         
-        P, S = self._crank_nicolson_matrices(dt)
         T = _to_float_array(T).reshape(self.DN)
-        return P @ T + S @ _to_float_array([Left_BC, Right_BC]).reshape(2)
+        boundary = _to_float_array([Left_BC, Right_BC]).reshape(2)
+        return time_steps.crank_nicolson(*self._linear_system(), dt).apply(T, boundary, boundary)
 
     def _neighbour_conductances(self) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -249,44 +249,27 @@ class Construction:
         R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
         return 1/R_L_eff, 1/R_R_eff
 
-    def _crank_nicolson_matrices(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
+    def _linear_system(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """
-        Crank-Nicolson 한 스텝을 T_new = P @ T + S @ [왼쪽, 오른쪽 경계 평균 온도]로 쓰는 행렬을 계산합니다.
+        셀 온도의 방정식 capacity * dT/dt = -G @ T + g @ [Left_BC, Right_BC]의 계수 G, g, capacity를 반환합니다.
 
-        P, S는 물성, 대류 열전달 계수, dt가 같은 동안만 유효하므로 저장하지 않고 해석할 때마다 새로 계산합니다.
-
-        Parameters:
-        -----------
-        dt : float
-            시간 간격 [s]
-
-        Returns:
-        --------
-        tuple[np.ndarray, np.ndarray]
-            P, shape (DN, DN)와 S, shape (DN, 2)
+        물성과 대류 열전달 계수가 바뀔 수 있으므로 결과를 저장하지 않고 해석할 때마다 새로 계산합니다.
         """
         K_left, K_right = self._neighbour_conductances()
         N = self.DN
-
-        # 열전달률 행렬 G와 경계 온도의 계수 g: dx*C*dT/dt = -G @ T + g @ [Left_BC, Right_BC]
         G = np.zeros((N, N))
         np.fill_diagonal(G, K_left + K_right)
         np.fill_diagonal(G[1:], -K_left[1:])
         np.fill_diagonal(G[:, 1:], -K_right[:-1])
         g = np.zeros((N, 2))
         g[0,0], g[-1,1] = K_left[0], K_right[-1]
+        return G, g, self.dx * self.C
 
-        dt = float(dt)
-        storage = np.diag(2 * self.dx * self.C)
-        PS = np.linalg.solve(storage + dt * G, np.hstack((storage - dt * G, 2 * dt * g)))
-        return PS[:, :N], PS[:, N:]
-
-    def solve_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, T_init: float, dt: float):
+    def solve_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, T_init: float, dt: float, method: str = "crank-nicolson"):
         """
         1차원 열전도 문제를 해결하는 메서드입니다.
 
-        배열의 n번째 값은 시각 n*dt의 온도입니다. Crank-Nicolson 방식의 각 스텝에는 시작과 끝 시각의
-        경계 온도 평균을 사용하므로, 경계 온도가 스텝 안에서 선형으로 변한다고 가정합니다.
+        배열의 n번째 값은 시각 n*dt의 온도이며, 경계 온도가 스텝 안에서 선형으로 변한다고 가정합니다.
 
         Parameters:
         -----------
@@ -305,6 +288,10 @@ class Construction:
         dt : float
             - unit [s]
             - 시간 간격
+        method : str
+            - "crank-nicolson" (기본값): dt가 격자에 비해 크고 온도가 갑자기 바뀌면 해가 진동할 수 있음
+            - "exact": 격자로 나눈 방정식을 시간에 대해 오차 없이 적분함. dt가 커도 진동하지 않으며, 결과의
+              half 배열은 스텝 양 끝의 평균 대신 스텝 동안의 실제 평균임. 셀 크기에 따른 오차는 그대로 남음
 
         Returns:
         --------
@@ -315,8 +302,10 @@ class Construction:
         ------
         RuntimeWarning
             계산된 온도가 그 시각까지의 초기 온도와 경계 온도 범위를 벗어난 경우. 실제 열전도에서는 생길 수
-            없으며, dt가 격자에 비해 커서 해가 진동할 때 발생합니다.
+            없으며, dt가 격자에 비해 커서 "crank-nicolson"의 해가 진동할 때 발생합니다.
         """
+        if method not in ("crank-nicolson", "exact"):
+            raise ValueError(f'method must be "crank-nicolson" or "exact", not {method!r}.')
         
         # Initialize results dictionary if not exists
         if not hasattr(self, 'results'):
@@ -338,20 +327,87 @@ class Construction:
         tN = len(Left_BC) # Number of time steps
         self.tN = tN  # Store for later use
 
-        # Update center node temperatures with the mean boundary temperatures of each step.
-        # The wall and dt stay the same during one simulation, so the matrices are computed once.
-        P, S = self._crank_nicolson_matrices(dt)
-        boundary_mean = midpoint_interpolate(np.column_stack((Left_BC, Right_BC)), axis=0) # (tN-1, 2)
-        boundary_input = boundary_mean @ S.T # (tN-1, DN)
-        T = np.full((tN, self.DN), T_init)
-        for n in tqdm(range(tN-1)):
-            T[n+1,:] = P @ T[n,:] + boundary_input[n,:]
+        # The wall and dt stay the same during one simulation, so the matrices of a time step are computed once.
+        boundary = np.column_stack((Left_BC, Right_BC))
+        if method == "exact":
+            step, mean = time_steps.exact(*self._linear_system(), dt)
+        else:
+            step = time_steps.crank_nicolson(*self._linear_system(), dt)
+        T = time_steps.march(step, boundary, T_init)
+        T_L, T_R, q_in, q_out = self._surface_temperatures_and_fluxes(T, boundary)
 
-        # The first row of the surface temperatures is the initial temperature, and that of the heat fluxes is zero.
-        T_L = np.full((tN, self.DN), T_init)
-        T_R = np.full((tN, self.DN), T_init)
-        q_in = np.zeros((tN, self.DN))
-        q_out = np.zeros((tN, self.DN))
+        # The half arrays hold the mean over each time step, shape (tN-1, DN)
+        if method == "exact":
+            T_half = mean.apply(T[:-1], boundary[:-1], boundary[1:])
+            T_L_half, T_R_half, q_in_half, q_out_half = self._surface_temperatures_and_fluxes(
+                T_half, midpoint_interpolate(boundary, axis=0)
+            )
+        else:
+            self._warn_outside_physical_range(T, Left_BC, Right_BC, dt)
+            # The first row holds the initial temperature at the surfaces and zero heat flux.
+            T_L[0], T_R[0], q_in[0], q_out[0] = T[0], T[0], 0, 0
+            T_half, T_L_half, T_R_half, q_in_half, q_out_half = (
+                midpoint_interpolate(arr, axis=0) for arr in (T, T_L, T_R, q_in, q_out)
+            )
+        q      = (q_in + q_out)/2
+        q_half = (q_in_half + q_out_half)/2
+
+        # Broadcasting for exergy calculations
+        T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
+        T0_half = midpoint_interpolate(T0, axis=0) # (tN-1, 1)
+
+        # Update exergy results
+        CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
+        
+        # Store all results in dictionary
+        self.results['unsteady'] = {
+            'T': eliminate_last_row(T),           # Node temperatures [K]
+            'T_L': eliminate_last_row(T_L),       # Left surface temperatures [K]
+            'T_R': eliminate_last_row(T_R),       # Right surface temperatures [K]
+            'q_in': eliminate_last_row(q_in),    # Heat flux in [W/m2]
+            'q_out': eliminate_last_row(q_out),   # Heat flux out [W/m2]
+            'q': eliminate_last_row(q),           # Average heat flux [W/m2]
+            'T_half': T_half,     # Half-time temperatures [K]
+            'T_L_half': T_L_half, # Half-time left surface temperatures [K]
+            'T_R_half': T_R_half, # Half-time right surface temperatures [K]
+            'T0_half': T0_half,   # Half-time environment temperatures [K]
+            'q_half': q_half,     # Half-time heat flux [W/m2]
+            'q_in_half': q_in_half,  # Half-time heat flux in [W/m2]
+            'q_out_half': q_out_half, # Half-time heat flux out [W/m2]
+            'CXcR': CXcR,     # Exergy consumption rate [W/m2]
+            'dt': dt,         # Time step [s]
+            'method': method, # Time integration method
+            'simulation_type': 'unsteady'
+        }
+        
+        # For backward compatibility, also set as direct attributes
+        self.T     = eliminate_last_row(T) 
+        self.T_L   = eliminate_last_row(T_L)
+        self.T_R   = eliminate_last_row(T_R)
+        self.q     = eliminate_last_row(q)
+        self.q_in  = eliminate_last_row(q_in)
+        self.q_out = eliminate_last_row(q_out)
+        self.CXcR  = CXcR
+            
+    def _surface_temperatures_and_fluxes(self, T: np.ndarray, boundary: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """
+        셀 중심 온도와 경계 온도에서 각 셀의 양쪽 표면 온도와 열류를 계산합니다.
+
+        식이 선형이므로 같은 시각의 값을 넣으면 그 시각의 결과가, 스텝 평균을 넣으면 스텝 평균 결과가 나옵니다.
+
+        Parameters:
+        -----------
+        T : np.ndarray
+            셀 중심 온도 [K], shape (행 수, DN)
+        boundary : np.ndarray
+            왼쪽, 오른쪽 경계 온도 [K], shape (행 수, 2)
+
+        Returns:
+        --------
+        tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]
+            T_L, T_R [K]와 q_in, q_out [W/m2], 모두 shape (행 수, DN)
+        """
+        T_L, T_R, q_in, q_out = (np.empty(T.shape) for _ in range(4))
 
         # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
         '''
@@ -364,8 +420,8 @@ class Construction:
         - 따라서 (1 - R_c_left/(R_c_left + self.R_L[0])), (1 - R_c_right/(R_c_right + self.R_R[-1]))는 각각 1이되기 때문에
         - 각 방정식은 T_L[n+1,0] = (Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0]는 0, T_R[n+1,-1] = (Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1]는 0이 되어 T_L[n+1,0] = Left_BC, T_R[n+1,-1] = Right_BC.
         '''
-        T_L[1:,0]  = (1 - self.R_c_left/(self.R_c_left + self.R_L[0])) * (Left_BC[1:] - T[1:,0]) + T[1:,0] # Left surface temperature of construction
-        T_R[1:,-1] = (1 - self.R_c_right/(self.R_c_right + self.R_R[-1])) * (Right_BC[1:] - T[1:,-1]) + T[1:,-1] # Right surface temperature of construction
+        T_L[:,0]  = (1 - self.R_c_left/(self.R_c_left + self.R_L[0])) * (boundary[:,0] - T[:,0]) + T[:,0] # Left surface temperature of construction
+        T_R[:,-1] = (1 - self.R_c_right/(self.R_c_right + self.R_R[-1])) * (boundary[:,1] - T[:,-1]) + T[:,-1] # Right surface temperature of construction
         ####################################################################################################################################################################
 
         # 정상상태 가정을 통한 셀 표면 온도 계산 ######################################################################################################################
@@ -387,66 +443,19 @@ class Construction:
 
         식 (1)과 (2)를, 각 셀의 좌우 표면온도에 대해 정리해 다음과 같이 정리할 수 있음
         '''
-        nominator   = T[1:,:-1]/(self.R[:-1]/2) + T[1:,1:]/(self.R[1:]/2)
+        nominator   = T[:,:-1]/(self.R[:-1]/2) + T[:,1:]/(self.R[1:]/2)
         denominator = 1/(self.R[:-1]/2) + 1/(self.R[1:]/2)
-        T_L[1:,1:]  = nominator / denominator
-        T_R[1:,:-1] = nominator / denominator
+        T_L[:,1:]  = nominator / denominator
+        T_R[:,:-1] = nominator / denominator
         #########################################################################################################################################################
 
         # Heatflux
-        q_in[1:,1:]   = self.K_L[1:]*(T[1:,:-1] - T[1:,1:])
-        q_in[1:,0]    = self.K_L[0]*(T_L[1:,0] - T[1:,0])
-        q_out[1:,:-1] = self.K_R[:-1]*(T[1:,:-1] - T[1:,1:])
-        q_out[1:,-1]  = self.K_R[-1]*(T[1:,-1] - T_R[1:,-1])
-        q = (q_in + q_out)/2
+        q_in[:,1:]   = self.K_L[1:]*(T[:,:-1] - T[:,1:])
+        q_in[:,0]    = self.K_L[0]*(T_L[:,0] - T[:,0])
+        q_out[:,:-1] = self.K_R[:-1]*(T[:,:-1] - T[:,1:])
+        q_out[:,-1]  = self.K_R[-1]*(T[:,-1] - T_R[:,-1])
+        return T_L, T_R, q_in, q_out
 
-        self._warn_outside_physical_range(T, Left_BC, Right_BC, dt)
-
-        # Broadcasting for exergy calculations
-        T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
-
-        # half time matrix
-        T0_half  = midpoint_interpolate(T0, axis=0) # (tN-1, 1)
-        T_L_half = midpoint_interpolate(T_L, axis=0) # (tN-1, DN)
-        T_R_half = midpoint_interpolate(T_R, axis=0) # (tN-1, DN)
-        T_half   = midpoint_interpolate(T, axis=0) # (tN-1, DN)
-
-        q_in_half  = midpoint_interpolate(q_in, axis=0) # (tN-1, DN)
-        q_out_half = midpoint_interpolate(q_out, axis=0) # (tN-1, DN)
-        q_half     = midpoint_interpolate(q, axis=0) # (tN-1, DN)
-        
-        # Update exergy results
-        CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
-        
-        # Store all results in dictionary
-        self.results['unsteady'] = {
-            'T': eliminate_last_row(T),           # Node temperatures [K]
-            'T_L': eliminate_last_row(T_L),       # Left surface temperatures [K]
-            'T_R': eliminate_last_row(T_R),       # Right surface temperatures [K]
-            'q_in': eliminate_last_row(q_in),    # Heat flux in [W/m2]
-            'q_out': eliminate_last_row(q_out),   # Heat flux out [W/m2]
-            'q': eliminate_last_row(q),           # Average heat flux [W/m2]
-            'T_half': T_half,     # Half-time temperatures [K]
-            'T_L_half': T_L_half, # Half-time left surface temperatures [K]
-            'T_R_half': T_R_half, # Half-time right surface temperatures [K]
-            'T0_half': T0_half,   # Half-time environment temperatures [K]
-            'q_half': q_half,     # Half-time heat flux [W/m2]
-            'q_in_half': q_in_half,  # Half-time heat flux in [W/m2]
-            'q_out_half': q_out_half, # Half-time heat flux out [W/m2]
-            'CXcR': CXcR,     # Exergy consumption rate [W/m2]
-            'dt': dt,         # Time step [s]
-            'simulation_type': 'unsteady'
-        }
-        
-        # For backward compatibility, also set as direct attributes
-        self.T     = eliminate_last_row(T) 
-        self.T_L   = eliminate_last_row(T_L)
-        self.T_R   = eliminate_last_row(T_R)
-        self.q     = eliminate_last_row(q)
-        self.q_in  = eliminate_last_row(q_in)
-        self.q_out = eliminate_last_row(q_out)
-        self.CXcR  = CXcR
-            
     def _warn_outside_physical_range(self, T: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, dt: float) -> None:
         """
         dt가 커서 온도가 그 시각까지의 초기 온도와 경계 온도 범위를 1 mK 넘게 벗어나면 RuntimeWarning을 냅니다.
@@ -630,6 +639,7 @@ class Construction:
         if dt is not None:
             print(f"   • Time interval: {dt} seconds ({dt/60:.1f} minutes)")
             print(f"   • Total simulation time: {steps * dt / 3600:.1f} hours")
+            print(f"   • Time integration: {results['method']}")
         print()
         
         # 경계조건 정보
