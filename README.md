@@ -76,13 +76,13 @@ films.
 
 - **Locked CI** verifies that `uv.lock` matches the project metadata and installs it with a
   non-editable project build. Pull requests to `main` run Python 3.12 and 3.14. Changes
-  outside `README.md` and `docs/` also run 3.13. Pushes to `main`, weekly runs and published
+  outside `README.md` and `docs/` also run 3.13. Pushes to `main`, monthly runs and published
   releases run all three.
 - **Stable dependency candidates** resolve the highest compatible stable versions under
   the solver requirements and the `figures` group on Python 3.12–3.14. They use the
-  existing dartwork-mpl Git URL and commit. Weekly and manually dispatched runs report the
+  existing dartwork-mpl Git URL and commit. Manually dispatched runs report the
   versions or the point of failure in the job log and retain logs from the check step.
-- **CPython 3.15 preflight** checks the existing lock in the weekly and manually dispatched
+- **CPython 3.15 preflight** checks the existing lock in the manually dispatched
   compatibility workflow. Install stable CPython 3.15 before running this check locally.
   Interpreter setup, installation and regression failures appear in the preflight job.
   The supported pull-request matrix covers 3.12–3.14.
