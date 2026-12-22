@@ -163,12 +163,14 @@ class UnsteadyConductionTest(unittest.TestCase):
                 self.assertGreater(np.abs(after - before).max(), 1e-3)
 
     def test_one_cell_wall_follows_its_lumped_capacity(self) -> None:
-        """A wall of one cell cools towards the boundary temperature with its own time constant."""
+        """A wall of one cell between unequal air films settles with its own time constant."""
         wall = Construction([Layer(0.01, 0.01, 1.0, 1000, 2000)])
-        result = solve(wall, np.zeros(181), np.zeros(181), 10.0, 1.0)
-        time_constant = 0.01 * 2e6 / (2 * 1.0 / 0.005)
-        expected = 10 * np.exp(-np.arange(180) / time_constant)
-        np.testing.assert_allclose(result["T"][:, 0] - KELVIN, expected, rtol=0, atol=2e-3)
+        wall.boundary_layer(20.0, 5.0)
+        result = solve(wall, np.zeros(1801), np.full(1801, 30.0), 10.0, 1.0)
+        left, right = 1 / (1 / 20 + 0.005), 1 / (1 / 5 + 0.005)
+        time_constant, steady = 0.01 * 2e6 / (left + right), 30 * right / (left + right)
+        expected = steady + (10 - steady) * np.exp(-np.arange(1800) / time_constant)
+        np.testing.assert_allclose(result["T"][:, 0] - KELVIN, expected, rtol=0, atol=1e-4)
 
     def test_temperatures_outside_the_physical_range_raise_a_warning(self) -> None:
         """A step change with hourly steps warns; steps within the stated limit stay in range."""
@@ -193,16 +195,24 @@ class UnsteadyConductionTest(unittest.TestCase):
             smooth = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
             solve(smooth, hourly, np.full(49, 20.0), 20.0, 3600)
 
-    def test_round_off_and_missing_input_do_not_blame_the_time_step(self) -> None:
-        """Single-precision drift below the step limit and NaN boundaries raise no step warning."""
+    def test_number_types_keep_a_wall_in_equilibrium(self) -> None:
+        """Single- and extended-precision input leaves a wall at 20 degC between 20 degC boundaries."""
+        for dtype in (np.float32, np.float64, np.longdouble):
+            for properties, film in (([0.2, 0.01, 1.4, 880, 2400], 0.5), ([0.02, 0.01, 200, 900, 2700], 10.0)):
+                with self.subTest(dtype=dtype.__name__, conductivity=properties[2]):
+                    wall = Construction([Layer(*np.array(properties, dtype=dtype))])
+                    wall.boundary_layer(film, film)
+                    constant = np.full(3001, 20.0)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("error")
+                        result = solve(wall, constant, constant, 20.0, dtype(60))
+                    np.testing.assert_allclose(result["T"] - KELVIN, 20, rtol=0, atol=1e-9)
+                    np.testing.assert_allclose(result["q_in"], 0, atol=1e-6)
+
+    def test_missing_input_does_not_blame_the_time_step(self) -> None:
+        """NaN boundary temperatures raise no step warning."""
         with warnings.catch_warnings():
             warnings.simplefilter("error")
-            wall = Construction([Layer(*np.float32([0.2, 0.01, 1.4, 880, 2400]))])
-            wall.boundary_layer(0.5, 0.5)
-            constant = np.full(3001, 20.0)
-            result = solve(wall, constant, constant, 20.0, 60)
-            self.assertGreater(np.abs(result["T"] - KELVIN - 20).max(), 1e-3)
-
             missing = np.full(25, 20.0)
             missing[12] = np.nan
             solve(

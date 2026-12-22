@@ -234,10 +234,12 @@ class Construction:
         """
         각 셀 중심에서 왼쪽, 오른쪽 이웃 노드까지의 열전달률 [W/m2K]을 반환합니다.
         양 끝 셀의 이웃은 경계 온도이며, boundary_layer로 지정한 대류 열저항을 포함합니다.
+
+        물성이 float32여도 float64로 반환합니다. 두 값을 float32로 더하면 반올림 오차가 평형 상태의 벽체에 열류를 만듭니다.
         """
         R_L_eff = self.R_L.copy(); R_L_eff[0] += self.R_c_left
         R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
-        return 1/R_L_eff, 1/R_R_eff
+        return (1/R_L_eff).astype(float), (1/R_R_eff).astype(float)
 
     def _crank_nicolson_matrices(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -266,7 +268,8 @@ class Construction:
         g = np.zeros((N, 2))
         g[0,0], g[-1,1] = K_left[0], K_right[-1]
 
-        storage = np.diag(2 * self.dx * self.C)
+        dt = float(dt)
+        storage = np.diag(2 * self.dx * self.C).astype(float)
         PS = np.linalg.solve(storage + dt * G, np.hstack((storage - dt * G, 2 * dt * g)))
         return PS[:, :N], PS[:, N:]
 
