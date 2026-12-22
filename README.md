@@ -493,15 +493,18 @@ Oscillations inside that range raise no warning.
 
 Temperatures stay in range when every cell satisfies `dt * (1/R_L + 1/R_R) <= 2 * dx * C`,
 where `R_L` and `R_R` are the resistances to the neighbouring nodes or boundaries. For a
-uniform layer with fixed surface temperatures this is `dt <= 2 * dx**2 / (3 * alpha)`, about
-100 s in Example 1. The condition is sufficient, not necessary: smoothly varying boundaries
+uniform layer of at least two cells with fixed surface temperatures this is
+`dt <= 2 * dx**2 / (3 * alpha)`, about 100 s in Example 1. The condition is sufficient, not necessary: smoothly varying boundaries
 can give accurate results with larger steps.
 
 **`method="exact"`** solves the discretized wall exactly in time for boundary temperatures that
-vary linearly within a step. It never oscillates, so `dt` only has to resolve the boundary data:
+vary linearly within a step. It never oscillates, and for temperatures and heat `dt` only has to
+resolve the boundary data. Example 1 with ten-minute steps:
 
 ```python
-assembly.solve_unsteady_exergy_conduction(T0, T_left, T_right, T_init, dt=600, method="exact")
+assembly.solve_unsteady_exergy_conduction(
+    T_env[::10], T_left[::10], T_right[::10], T_initial, dt=600, method="exact"
+)
 ```
 
 Errors in Example 1 over 24 hours, relative to `method="exact"` with one-second steps:
@@ -513,9 +516,10 @@ Errors in Example 1 over 24 hours, relative to `method="exact"` with one-second 
 | 600 s | exact | below 0.001 K | below 0.001% | −0.3% |
 | 3600 s | exact | below 0.001 K | below 0.001% | −1.1% |
 
-The exergy consumption of a step uses the average heat flux of that step, so it is slightly low
-when the flux changes strongly within one step. Neither method removes the error of a coarse
-grid (`dx`).
+With both methods, the exergy consumption of a step uses the average heat flux and temperature of
+that step. It is too low when the flux changes within the step, and can vanish when the flux
+reverses. Reduce `dt` until the exergy consumption no longer changes. Neither method removes the
+error of a coarse grid (`dx`).
 
 ### Result Storage
 

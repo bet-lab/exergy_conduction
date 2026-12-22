@@ -481,7 +481,7 @@ class ExactTimeIntegrationTest(unittest.TestCase):
         np.testing.assert_allclose((result["q_in_half"] - result["q_out_half"])[0], stored[0], rtol=0, atol=2e-3)
 
     def test_metal_foil_between_insulation_keeps_equilibrium_and_the_steady_flux(self) -> None:
-        """Copper cells of 0.2 um, 10**17 times faster than the wall, do not disturb the rest.
+        """Copper cells of 0.2 um, over 10**16 times faster than the wall, do not disturb the rest.
 
         The wall stays at 20 degC between 20 degC air, carries the flux of its resistances after one
         very long step, and follows a random boundary like a wall whose foil is a single cell.
@@ -605,7 +605,7 @@ class SummaryTest(unittest.TestCase):
         self.assertAlmostEqual(totals[600] / totals[60], 1, delta=0.01)
 
     def test_summary_names_the_method_and_averages_the_flux_over_time(self) -> None:
-        """The mean flux of one long exact step is the time average, not the initial value."""
+        """Flux and exergy of one long exact step follow from time averages, not initial values."""
         wall = Construction([Layer(0.01, 0.01, 1.0, 1000, 2000)])
         wall.boundary_layer(20.0, 5.0)
         solve(wall, np.zeros(2), np.full(2, 30.0), 20.0, 3600, method="exact")
@@ -614,8 +614,12 @@ class SummaryTest(unittest.TestCase):
         mean = steady + (20 - steady) * time_constant / 3600 * (1 - np.exp(-3600 / time_constant))
         flux = (left * (0 - mean) + right * (mean - 30)) / 2
         text = self.summary(wall, "unsteady")
+        self.assertIn(f"Heat flux range: {flux:.2f} ~ {flux:.2f} W/m²", text)
         self.assertIn(f"Average heat flux: {flux:.2f} W/m²", text)
+        self.assertIn(f"Maximum heat flux magnitude: {abs(flux):.2f} W/m²", text)
         self.assertIn("Time integration: exact", text)
+        exergy = 0.01 * (10 + KELVIN) * (flux / (mean + KELVIN)) ** 2
+        self.assertAlmostEqual(wall.results["unsteady"]["CXcR"].item(), exergy, places=12)
         solve(wall, np.zeros(2), np.full(2, 30.0), 20.0, 60)
         self.assertIn("Time integration: crank-nicolson", self.summary(wall, "unsteady"))
 
