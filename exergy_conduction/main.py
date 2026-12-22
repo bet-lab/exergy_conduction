@@ -265,19 +265,6 @@ class Construction:
         g[0,0], g[-1,1] = K_left[0], K_right[-1]
         return G, g, self.dx * self.C
 
-    def _inverse_conduction_matrix(self) -> np.ndarray:
-        """
-        _linear_system이 반환하는 G의 역행렬 [m2K/W]을 열저항으로 직접 계산합니다.
-
-        (i, j) 값은 양쪽 경계가 0일 때 셀 j에 1 W/m2를 계속 넣으면 셀 i의 온도가 오르는 양입니다. 경계에서 셀까지의
-        열저항만 더하고 곱하므로, 열전도율 차이가 큰 벽체에서도 반올림 오차가 커지지 않습니다.
-        """
-        K_left, K_right = self._neighbour_conductances()
-        from_left  = np.cumsum(1/K_left)
-        from_right = np.cumsum(1/K_right[::-1])[::-1]
-        lower = np.tril(np.outer(from_right / (from_left + from_right), from_left))
-        return lower + np.tril(lower, -1).T
-
     def solve_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, T_init: float, dt: float, method: str = "crank-nicolson"):
         """
         1차원 열전도 문제를 해결하는 메서드입니다.
@@ -343,8 +330,8 @@ class Construction:
         # The wall and dt stay the same during one simulation, so the matrices of a time step are computed once.
         boundary = np.column_stack((Left_BC, Right_BC))
         if method == "exact":
-            _, g, capacity = self._linear_system()
-            step, mean = time_steps.exact(self._inverse_conduction_matrix(), g, capacity, dt)
+            K_left, K_right = self._neighbour_conductances()
+            step, mean = time_steps.exact(np.append(K_left, K_right[-1]), self.dx * self.C, dt)
         else:
             step = time_steps.crank_nicolson(*self._linear_system(), dt)
         T = time_steps.march(step, boundary, T_init)
@@ -683,10 +670,10 @@ class Construction:
         
         # 열류 분석
         if 'q' in results:
-            q = results['q']
+            q = results.get('q_half', results['q'])  # 시간 간격이 있으면 스텝마다의 평균 열류
             print(f"🔥 Heat Flux Analysis:")
             print(f"   • Heat flux range: {q.min():.2f} ~ {q.max():.2f} W/m²")
-            print(f"   • Average heat flux: {results.get('q_half', q).mean():.2f} W/m²")
+            print(f"   • Average heat flux: {q.mean():.2f} W/m²")
             print(f"   • Maximum heat flux magnitude: {np.abs(q).max():.2f} W/m²")
             print()
         

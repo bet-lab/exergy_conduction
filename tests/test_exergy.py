@@ -387,7 +387,7 @@ class ExactTimeIntegrationTest(unittest.TestCase):
                     )
 
     def test_step_coefficients_keep_full_precision_at_any_step_length(self) -> None:
-        """One cell matches 60-digit arithmetic from a billionth to a billion time constants."""
+        """One cell between equal resistances matches 60-digit arithmetic for any step length."""
         for x in (1e-9, 1e-6, 1e-3, 0.099, 0.101, 1.0, 30.0, 1000.0, 1e9):
             with self.subTest(x=x), localcontext(prec=60):
                 decay = (-Decimal(x)).exp()
@@ -395,8 +395,8 @@ class ExactTimeIntegrationTest(unittest.TestCase):
                 phi2 = (1 - phi1) / Decimal(x)
                 half = Decimal(1) / 2
                 expected = [decay, phi1 - decay, 1 - phi1, phi1, half - phi1 + phi2, half - phi2]
-                end, mean = time_steps.exact(np.ones((1, 1)), np.ones((1, 1)), np.ones(1), x)
-                actual = [matrix.item() for m in (end, mean) for matrix in (m.P, m.S0, m.S1)]
+                end, mean = time_steps.exact(np.full(2, 0.5), np.ones(1), x)
+                actual = [matrix.sum() for m in (end, mean) for matrix in (m.P, m.S0, m.S1)]
                 np.testing.assert_allclose(actual, [float(v) for v in expected], rtol=0, atol=1e-15)
 
     def test_step_change_matches_the_semi_infinite_solid(self) -> None:
@@ -464,14 +464,21 @@ class ExactTimeIntegrationTest(unittest.TestCase):
                 )
                 np.testing.assert_allclose(result["q_half"][-1], flux, rtol=1e-6)
 
-    def test_time_constant_rounded_below_zero_counts_as_instant(self) -> None:
-        """Two cells joined by almost no resistance share their heat and decay as one."""
-        rounded = np.array([[1, 1 + 1e-15], [1 + 1e-15, 1]])
-        self.assertLess(np.linalg.eigvalsh(rounded)[0], 0)
-        end, mean = time_steps.exact(rounded, np.ones((2, 1)) / 2, np.ones(2), 3.0)
-        shared = np.full((2, 2), 0.5)
-        np.testing.assert_allclose(end.P, math.exp(-3 / 2) * shared, rtol=0, atol=1e-12)
-        np.testing.assert_allclose(mean.P, -math.expm1(-3 / 2) / (3 / 2) * shared, rtol=0, atol=1e-12)
+    def test_metal_foil_at_a_fixed_surface_takes_up_its_heat(self) -> None:
+        """In the first second, 0.4 um of copper warms by 20 K while insulation draws 8 W/m2.
+
+        The copper settles within a microsecond, but the heat it stores still has to pass its faces.
+        """
+        copper, insulation = Layer(4e-7, 2e-7, 400, 385, 8900), Layer(0.1, 0.1, 0.02, 1400, 30)
+        wall = Construction([copper, insulation, Layer(2.0, 2.0, 1.4, 880, 2200)])
+        ones = np.ones(3)
+        result = solve(wall, 20 * ones, 0 * ones, 0.0, 1, method="exact")
+        cell_heat, drawn = 2e-7 * 385 * 8900 * 20, 20 / (0.05 / 0.02)
+        np.testing.assert_allclose(
+            result["q_in_half"][0, :3], [2 * cell_heat + drawn, cell_heat + drawn, drawn], rtol=0, atol=2e-3
+        )
+        stored = wall.dx * wall.C * np.diff(result["T"], axis=0)
+        np.testing.assert_allclose((result["q_in_half"] - result["q_out_half"])[0], stored[0], rtol=0, atol=2e-3)
 
     def test_metal_foil_between_insulation_keeps_equilibrium_and_the_steady_flux(self) -> None:
         """Copper cells of 0.2 um, 10**17 times faster than the wall, do not disturb the rest.

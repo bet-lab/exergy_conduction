@@ -47,30 +47,33 @@ def crank_nicolson(G: np.ndarray, g: np.ndarray, capacity: np.ndarray, dt: float
     return StepMatrices(PS[:, :N], PS[:, N:], PS[:, N:])
 
 
-def exact(inverse: np.ndarray, g: np.ndarray, capacity: np.ndarray, dt: float) -> tuple[StepMatrices, StepMatrices]:
+def exact(K: np.ndarray, capacity: np.ndarray, dt: float) -> tuple[StepMatrices, StepMatrices]:
     """
     시간 적분 오차가 없는 행렬 두 개, 스텝 끝 온도와 스텝 동안의 평균 온도를 계산하는 행렬을 반환합니다.
+    입력 u는 왼쪽과 오른쪽 경계 온도입니다.
 
-    입력 u의 정상상태 온도는 steady @ u입니다. 온도와 정상상태의 차이는 시정수마다 독립된 지수함수로 줄어들고,
-    phi1과 phi2는 그 지수함수와, 스텝 안에서 선형으로 변하는 u의 영향을 적분한 계수입니다.
+    경계 온도 u의 정상상태 온도는 steady @ u입니다. 온도와 정상상태의 차이는 모드마다 다른 속도로 줄어드는
+    지수함수이고, phi1과 phi2는 그 지수함수와, 스텝 안에서 선형으로 변하는 u의 영향을 적분한 계수입니다.
 
-    G 대신 G의 역행렬에서 시정수를 구합니다. 얇은 금속과 단열재가 함께 있으면 시정수가 10**14배 넘게 다르고,
-    고윳값은 가장 큰 값에 비례하는 반올림 오차를 갖습니다. G에서는 느린 시정수가 그 오차에 묻혀 평형인 벽에
-    열이 생깁니다. 역행렬에서는 이미 정상상태인 빠른 시정수만 부정확해지므로 결과가 달라지지 않습니다.
+    G의 고윳값 대신 그 제곱근인 특이값을 구합니다. 얇은 금속과 단열재가 함께 있으면 감쇠 속도가 10**14배 넘게
+    달라서, 고윳값으로는 느린 모드가 반올림 오차에 묻힙니다. 제곱근의 차이는 10**7배이므로 둘 다 정확합니다.
 
     Parameters:
     -----------
-    inverse : np.ndarray
-        crank_nicolson에 넣는 G의 역행렬 [m2K/W], shape (N, N)
-    g, capacity, dt
+    K : np.ndarray
+        왼쪽 경계, 셀, 오른쪽 경계 순서로 이웃한 두 점 사이의 열전달률 [W/m2K], shape (N+1,)
+    capacity, dt
         crank_nicolson과 같음
     """
+    N = len(capacity)
     root = np.sqrt(capacity)
-    time_constant, V = np.linalg.eigh(root[:, None] * inverse * root)
-    x = np.full(len(root), np.inf)  # 반올림으로 0 이하가 된 시정수는 즉시 정상상태가 되는 것으로 봄
-    np.divide(float(dt), time_constant, out=x, where=time_constant > 0)
-    decay, phi1, phi2 = ((V / root[:, None] * f) @ (V.T * root) for f in (np.exp(-x), *_phi_functions(x)))
-    steady = inverse @ g
+    difference = np.diff(np.eye(N + 2), axis=0)[:, 1:-1]  # 경계 온도가 0일 때 이웃한 두 점의 온도 차
+    _, singular, modes = np.linalg.svd(np.sqrt(K)[:, None] * difference / root, full_matrices=False)
+    x = singular**2 * float(dt)
+    decay, phi1, phi2 = ((modes.T / root[:, None] * f) @ (modes * root) for f in (np.exp(-x), *_phi_functions(x)))
+
+    R_from_left, R_from_right = np.cumsum(1/K)[:-1], np.cumsum(1/K[::-1])[-2::-1]
+    steady = np.column_stack((R_from_right, R_from_left)) / np.sum(1/K)
     return (
         StepMatrices(decay, (phi1 - decay) @ steady, steady - phi1 @ steady),
         StepMatrices(phi1, steady/2 - (phi1 - phi2) @ steady, steady/2 - phi2 @ steady),
