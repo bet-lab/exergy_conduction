@@ -8,6 +8,7 @@ import warnings
 
 from exergy_conduction import Construction, Layer
 import numpy as np
+import pandas as pd
 
 
 KELVIN = 273.15
@@ -136,6 +137,48 @@ class UnsteadyConductionTest(unittest.TestCase):
             expected = wall.TDMA(temperature[n], *means, 600)
             np.testing.assert_allclose(temperature[n + 1], expected, rtol=0, atol=1e-10)
 
+    def test_surface_temperatures_follow_from_the_reported_fluxes(self) -> None:
+        """Each surface lies half a cell resistance from its node, and both sides of an interface agree."""
+        wall = layered_wall()
+        left, right = 15 + np.random.default_rng(11).normal(0, 3, (2, 50)).cumsum(axis=1)
+        result = solve(wall, left, right, 12.0, 600)
+        later = {key: value[1:] for key, value in result.items() if isinstance(value, np.ndarray)}
+        to_surface = wall.R / 2
+        close = {"rtol": 0, "atol": 1e-9}
+        np.testing.assert_allclose(later["T_L"] - later["T"], later["q_in"] * to_surface, **close)
+        np.testing.assert_allclose(later["T"] - later["T_R"], later["q_out"] * to_surface, **close)
+        np.testing.assert_allclose(later["T_R"][:, :-1], later["T_L"][:, 1:], **close)
+        air_to_surface = left[1:-1] + KELVIN - later["T_L"][:, 0]
+        np.testing.assert_allclose(air_to_surface, later["q_in"][:, 0] / 25, **close)
+        np.testing.assert_allclose(later["q"], (later["q_in"] + later["q_out"]) / 2, **close)
+
+    def test_direct_attributes_repeat_the_results(self) -> None:
+        """The attributes kept for older scripts hold the same arrays as the results dictionary."""
+        wall = layered_wall()
+        result = solve(wall, np.linspace(0, 10, 9), np.full(9, 20.0), 12.0, 600)
+        for key in ("T", "T_L", "T_R", "q", "q_in", "q_out", "CXcR"):
+            np.testing.assert_array_equal(getattr(wall, key), result[key])
+
+    def test_lists_and_series_are_read_in_stored_order(self) -> None:
+        """Every sequence type gives the results and the warning of the equivalent array."""
+        values = [10.0, 10.0, -10.0]
+        expected = None
+        for boundary in (np.array(values), values, pd.Series(values, index=[2, 0, 1])):
+            with self.subTest(type=type(boundary).__name__):
+                wall = Construction([Layer(0.02, 0.01, 1.0, 1000, 2000)])
+                with self.assertWarnsRegex(RuntimeWarning, "after 1 steps"):
+                    result = solve(wall, boundary, boundary, 20.0, 3600)
+                expected = result["T"] if expected is None else expected
+                np.testing.assert_array_equal(result["T"], expected)
+
+    def test_tdma_returns_double_precision(self) -> None:
+        """One step from any number type returns a float64 array that later solves accept."""
+        for dtype in (np.float32, np.longdouble):
+            with self.subTest(dtype=dtype.__name__):
+                start = np.full(27, 293.15, dtype=dtype)
+                actual = layered_wall().TDMA(start, dtype(273.15), dtype(303.15), dtype(60))
+                self.assertIs(actual.dtype.type, np.float64)
+
     def test_each_run_uses_the_current_wall_and_time_step(self) -> None:
         """Changing the air films, a resistance or dt between runs gives the result of a new wall."""
 
@@ -205,9 +248,10 @@ class UnsteadyConductionTest(unittest.TestCase):
                     constant = np.full(3001, 20.0)
                     with warnings.catch_warnings():
                         warnings.simplefilter("error")
-                        result = solve(wall, constant, constant, 20.0, dtype(60))
+                        result = solve(wall, constant, constant, dtype(20), dtype(60))
                     np.testing.assert_allclose(result["T"] - KELVIN, 20, rtol=0, atol=1e-9)
                     np.testing.assert_allclose(result["q_in"], 0, atol=1e-6)
+                    self.assertIs(result["T"].dtype.type, np.float64)
 
     def test_missing_input_does_not_blame_the_time_step(self) -> None:
         """NaN boundary temperatures raise no step warning."""

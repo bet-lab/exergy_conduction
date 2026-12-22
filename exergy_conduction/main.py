@@ -228,7 +228,7 @@ class Construction:
         """
         
         P, S = self._crank_nicolson_matrices(dt)
-        return P @ T + S @ np.array([Left_BC, Right_BC])
+        return P @ np.asarray(T, dtype=float) + S @ np.array([Left_BC, Right_BC], dtype=float)
 
     def _neighbour_conductances(self) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -316,12 +316,12 @@ class Construction:
         
         # Create unsteady results container
         self.results['unsteady'] = {}
-        
+
         # unit conversion
-        Left_BC  = C2K(Left_BC)
-        Right_BC = C2K(Right_BC)
-        T0       = C2K(T0)
-        T_init   = C2K(T_init)
+        Left_BC  = C2K(np.asarray(Left_BC, dtype=float))
+        Right_BC = C2K(np.asarray(Right_BC, dtype=float))
+        T0       = C2K(np.asarray(T0, dtype=float))
+        T_init   = C2K(np.asarray(T_init, dtype=float))
         
         # Check if Left_BC and Right_BC have the same length
         if len(Left_BC) != len(Right_BC):
@@ -346,11 +346,11 @@ class Construction:
         q_out = np.zeros((tN, self.DN))
 
         # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
-        ''' 
+        '''
         경계층 조건이 있는 경우
         - Left_BC와 Right_BC는 각각 좌측, 우측 공기 노드 온도가 되고
         - '공기 노드와 맞닿은 표면 노드 사이의 열류 = 공기 노드와 맞닿은 첫번째 셀의 중심 노드의 열류'의 관계에 의해 방정식이 정의됨
-        
+
         경계층 조건이 없는 경우
         - Left_BC와 Right_BC는 Construction의 좌측, 우측 표면온도가됨
         - 따라서 (1 - R_c_left/(R_c_left + self.R_L[0])), (1 - R_c_right/(R_c_right + self.R_R[-1]))는 각각 1이되기 때문에
@@ -365,18 +365,18 @@ class Construction:
         ●: 셀 중심 노드
         O: 표면 온도 노드
         R: 셀 열저항
-        
+
                  T[i-1]  T_L[i] T[i]  T_R[i]  T[i+1]
         ... O───────●──────O──────●─────O───────●─── ...
-                    
+
                     ───q_in[i]───>●───q_out[i]──>
-        
+
         ... O────R[i-1]────O────R[i]────O────R[i+1]─ ...
-        
+
         셀 중심 노드간 열류가 일정하다 가정하면 아래 (1)과 (2)를 유도할 수 있다.
         q_in[i]  = T[i-1] - T_L[i] / R[i-1] = T[i-1] - T[i] / R[i] .....(1)
         q_out[i] = T_R[i] - T[i+1] / R[i+1] = T[i] - T[i+1] / R[i+1] .....(2)
-        
+
         식 (1)과 (2)를, 각 셀의 좌우 표면온도에 대해 정리해 다음과 같이 정리할 수 있음
         '''
         nominator   = T[1:,:-1]/(self.R[:-1]/2) + T[1:,1:]/(self.R[1:]/2)
