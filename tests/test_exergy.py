@@ -179,15 +179,36 @@ class UnsteadyConductionTest(unittest.TestCase):
                 actual = layered_wall().TDMA(start, dtype(273.15), dtype(303.15), dtype(60))
                 self.assertIs(actual.dtype.type, np.float64)
 
-    def test_tdma_accepts_one_temperature_per_cell(self) -> None:
-        """A single column is read as the cell temperatures; any other count fails."""
-        wall, start = layered_wall(), np.linspace(280, 300, 27)
-        expected = wall.TDMA(start, 273.15, 303.15, 60)
+    def test_tdma_accepts_one_temperature_per_cell_and_side(self) -> None:
+        """Single columns and one-element slices are read as such; any other count fails."""
+        wall, start, left, right = layered_wall(), np.linspace(280, 300, 27), 273.15, 303.15
+        expected = wall.TDMA(start, left, right, 60)
         self.assertEqual(expected.shape, (27,))
-        np.testing.assert_array_equal(wall.TDMA(start[:, None], 273.15, 303.15, 60), expected)
+        np.testing.assert_array_equal(wall.TDMA(start[:, None], left, right, 60), expected)
+        np.testing.assert_array_equal(wall.TDMA(start, np.array([left]), np.array([right]), 60), expected)
         for wrong in (293.15, start[:-1], np.tile(start, (27, 1))):
             with self.subTest(shape=np.shape(wrong)), self.assertRaises(ValueError):
-                wall.TDMA(wrong, 273.15, 303.15, 60)
+                wall.TDMA(wrong, left, right, 60)
+        with self.assertRaises(ValueError):
+            wall.TDMA(start, np.full(3, left), np.full(3, right), 60)
+
+    def test_first_row_holds_the_initial_temperature_and_no_flux(self) -> None:
+        """The initial row keeps the given profile at the surfaces and zero heat flux."""
+        wall, profile = layered_wall(), np.linspace(2, 18, 27)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = solve(wall, np.full(3, 0.0), np.full(3, 20.0), profile, 10)
+        for key in ("T", "T_L", "T_R"):
+            np.testing.assert_allclose(result[key][0], profile + KELVIN, rtol=0, atol=1e-12)
+        for key in ("q", "q_in", "q_out"):
+            np.testing.assert_array_equal(result[key][0], 0)
+
+    def test_range_warning_covers_an_initial_profile(self) -> None:
+        """Cells at 10, 0 and 20 degC between faces at 10 degC relax without a warning."""
+        wall = Construction([Layer(0.03, 0.01, 1.0, 1000, 2000)])
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            solve(wall, np.full(9, 10.0), np.full(9, 10.0), np.array([10.0, 0.0, 20.0]), 300)
 
     def test_each_run_uses_the_current_wall_and_time_step(self) -> None:
         """Changing the air films, a resistance or dt between runs gives the result of a new wall."""

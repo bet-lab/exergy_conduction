@@ -238,7 +238,7 @@ class Construction:
         
         P, S = self._crank_nicolson_matrices(dt)
         T = _to_float_array(T).reshape(self.DN)
-        return P @ T + S @ _to_float_array([Left_BC, Right_BC])
+        return P @ T + S @ _to_float_array([Left_BC, Right_BC]).reshape(2)
 
     def _neighbour_conductances(self) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -465,8 +465,8 @@ class Construction:
         dt : float
             시간 간격 [s]
         """
-        lowest  = np.minimum(np.minimum.accumulate(np.minimum(Left_BC, Right_BC)), T[0,0])
-        highest = np.maximum(np.maximum.accumulate(np.maximum(Left_BC, Right_BC)), T[0,0])
+        lowest  = np.minimum(np.minimum.accumulate(np.minimum(Left_BC, Right_BC)), T[0].min())
+        highest = np.maximum(np.maximum.accumulate(np.maximum(Left_BC, Right_BC)), T[0].max())
         excess  = np.maximum(lowest - T.min(axis=1), T.max(axis=1) - highest)
         n = np.argmax(excess)
         K_left, K_right = self._neighbour_conductances()
