@@ -28,6 +28,9 @@ Changes that affect numerical results, printed values or installation.
 - The new `solve_periodic_exergy_conduction` returns the repeating state for boundary
   temperatures of one period, without an initial temperature or warm-up periods. Its results are
   stored under `periodic` with the entries of the unsteady results.
+- All results hold the exergy balance of the wall with its air films in the new entries `X_in`,
+  `X_out`, `X_stored`, `CXcR_film_left`, `CXcR_film_right` and `X_residual`, and the printed summary
+  shows it. `CXcR` still covers the wall alone.
 - `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
   range set by the initial and boundary temperatures.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
