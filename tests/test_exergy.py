@@ -608,6 +608,44 @@ class PeriodicConductionTest(unittest.TestCase):
                             result[key], value[-steps:], rtol=0, atol=1e-8, err_msg=key
                         )
 
+    def test_metal_sheet_between_equal_faces_carries_no_heat_across_its_centre(self) -> None:
+        """Faces that rest at 0 or 20 degC for half a year each leave no flux behind."""
+        for steps, method in itertools.product((52560, 52559), ("crank-nicolson", "exact")):
+            with self.subTest(steps=steps, method=method):
+                faces = np.zeros(steps + 1)
+                faces[10:26290] = 20
+                sheet = Construction([Layer(4e-6, 1e-6, 400, 385, 8960)])
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    result = self.periodic(sheet, faces, faces, 600, method)
+                np.testing.assert_allclose(result["q_out"][:, 1], 0, atol=1e-3)
+
+    def test_two_short_steps_keep_the_steady_mean_of_a_slow_wall(self) -> None:
+        """A period of 20 ns on a wall that takes weeks to settle has the flux of its mean temperatures."""
+        layers = [Layer(4e-6, 1e-6, 400, 385, 8960), Layer(0.1, 0.01, 0.02, 1400, 30), Layer(2, 0.1, 1.4, 880, 2200)]
+        flux = (10 - 100) / (1 / 8 + 4e-6 / 400 + 0.1 / 0.02 + 2 / 1.4 + 1 / 25)
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                wall = Construction(layers)
+                wall.boundary_layer(8, 25)
+                result = self.periodic(wall, np.array([0.0, 20.0, 0.0]), np.full(3, 100.0), 1e-8, method)
+                sides = [result[key][:, cell].mean() for key, cell in (("q_in_half", 0), ("q_out_half", -1))]
+                np.testing.assert_allclose(sides, flux, rtol=0, atol=1e-3)
+
+    def test_shortest_periods(self) -> None:
+        """Two long steps on copper follow the faces, and a single step gives the steady state."""
+        faces = np.array([0.0, 20.0, 0.0])
+        for method, expected in (("crank-nicolson", [10, 10]), ("exact", [0, 20])):
+            with self.subTest(method=method):
+                foil = Construction([Layer(1e-7, 1e-7, 400, 385, 8960)])
+                result = self.periodic(foil, faces, faces, 604800, method)
+                np.testing.assert_allclose(result["T"][:, 0] - KELVIN, expected, rtol=0, atol=1e-9)
+                wall = layered_wall()
+                result = self.periodic(wall, np.zeros(2), np.full(2, 20.0), 60, method)
+                before_node = 1 / 25 + np.cumsum(wall.R) - wall.R / 2
+                steady = 20 * before_node / (1 / 25 + wall.R_tot + 1 / 8)
+                np.testing.assert_allclose(result["T"][0] - KELVIN, steady, rtol=0, atol=1e-9)
+
     def test_metal_sheet_in_equilibrium_carries_no_heat(self) -> None:
         """Crank-Nicolson barely damps a 1 um copper cell, but round-off does not add up to a flux."""
         for steps, method in itertools.product((24, 23, 20000, 19999), ("crank-nicolson", "exact")):
@@ -716,8 +754,8 @@ class PeriodicConductionTest(unittest.TestCase):
             with self.subTest(method=method):
                 expected = self.periodic(sheet, closed, closed, 3600, method, closed)
                 result = self.periodic(sheet, nearly, nearly, 3600, method, nearly)
-                for key in ("T", "q_in", "CXcR"):
-                    np.testing.assert_array_equal(result[key], expected[key])
+                for key in ("T", "T_half", "T0_half", "q_in", "q_in_half"):
+                    np.testing.assert_array_equal(result[key], expected[key], err_msg=key)
         np.testing.assert_array_equal(nearly, given)
         with self.assertRaisesRegex(ValueError, "Left_BC must hold one period"):
             self.periodic(sheet, closed + np.array([0, 0, 0, 2e-6]), closed, 3600, "exact")

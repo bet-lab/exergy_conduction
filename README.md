@@ -406,9 +406,8 @@ at time `n * dt`, and boundary temperatures vary linearly within a step. See
 ##### `solve_periodic_exergy_conduction(T0, Left_BC, Right_BC, dt, method="crank-nicolson")`
 
 Solve the state that `solve_unsteady_exergy_conduction` approaches when one period of boundary
-temperatures repeats forever. The initial temperature follows from the condition that the wall
-returns to it after one period. This takes two marches over the period and one linear solve instead
-of many warm-up periods.
+temperatures repeats forever. The period is split into its harmonics, and the response of the wall to
+each of them is calculated directly. No warm-up periods are needed, however slowly the wall settles.
 
 **Parameters:**
 - `T0`, `Left_BC`, `Right_BC` (np.ndarray): Environment and boundary temperatures [°C] of one

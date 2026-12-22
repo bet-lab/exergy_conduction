@@ -411,22 +411,14 @@ class Construction:
         모든 시각의 셀 온도, shape (tN, DN)와 스텝마다의 평균 온도, shape (tN-1, DN)를 계산합니다.
         T_init이 None이면 초기 온도에서 시작하는 대신 boundary가 반복될 때의 온도를 구합니다.
         """
+        K_left, K_right = self._neighbour_conductances()
+        wall = np.append(K_left, K_right[-1]), self.dx * self.C, dt
         # The wall and dt stay the same during one simulation, so the matrices of a time step are computed once.
         if method == "exact":
-            K_left, K_right = self._neighbour_conductances()
-            step, mean = time_steps.exact(np.append(K_left, K_right[-1]), self.dx * self.C, dt)
-        else:
+            step, mean = time_steps.exact(*wall)
+        elif T_init is not None:
             step = time_steps.crank_nicolson(*self._linear_system(), dt)
-        if T_init is None:
-            # 절대온도로 계산하면 약 300 K의 반올림 오차가 스텝마다 쌓이고, 얇은 금속의 Crank-Nicolson 해에서는 거의
-            # 줄지 않음. 기준 온도와의 차이만 계산하면 오차가 온도 변화의 크기에 비례함
-            reference = (boundary.min() + boundary.max()) / 2
-            T = time_steps.repeating_state(step, boundary - reference)
-            if method == "crank-nicolson":
-                T = time_steps.remove_alternation(T)
-            T += reference
-        else:
-            T = time_steps.march(step, boundary, T_init)
+        T = time_steps.repeating_state(*wall, boundary, method) if T_init is None else time_steps.march(step, boundary, T_init)
         if method == "exact":
             return T, mean.apply(T[:-1], boundary[:-1], boundary[1:])
         return T, midpoint_interpolate(T, axis=0)
