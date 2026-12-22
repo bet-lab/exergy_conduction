@@ -633,3 +633,7 @@ Results are stored in two ways:
 
 The TDMA solver implementation follows:
 - Reference: https://doi.org/10.1016/j.ijheatmasstransfer.2017.09.057 [Appendix B - Eq.(B7)]
+
+## License
+
+MIT. See [LICENSE](LICENSE).
