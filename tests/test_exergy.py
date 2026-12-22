@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from decimal import Decimal, localcontext
 from io import StringIO
+import itertools
 import math
 import re
 import unittest
@@ -46,46 +47,66 @@ def layered_wall() -> Construction:
     return wall
 
 
+class HarmonicSlab:
+    """Exact periodic solution of a 20 cm concrete slab with a daily sine on its left face.
+
+    The left face follows a sine of 10 K about 20 degC and the right face stays at 20 degC. The
+    temperature is Im(A sinh(m (L - x)) / sinh(m L) exp(i w t)) with m = sqrt(i w / alpha).
+    """
+
+    thickness, conductivity, capacity, density = 0.2, 1.4, 880, 2400
+    amplitude, omega, dx = 10.0, 2 * np.pi / DAY, 0.01
+
+    def wall(self) -> Construction:
+        """Return the slab in 1 cm cells without air films."""
+        return Construction(
+            [Layer(self.thickness, self.dx, self.conductivity, self.capacity, self.density)]
+        )
+
+    def left_face(self, t: np.ndarray) -> np.ndarray:
+        """Return the temperature of the left face [degC] at the given times [s]."""
+        return 20 + self.amplitude * np.sin(self.omega * t)
+
+    def fields(self, x: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """Return exact temperature [K] and heat flux [W/m2] on a (time, position) grid."""
+        root = np.sqrt(1j * self.omega * self.density * self.capacity / self.conductivity)
+        phase = self.amplitude * np.exp(1j * self.omega * t)[:, None] / np.sinh(root * self.thickness)
+        temperature = 20 + KELVIN + (phase * np.sinh(root * (self.thickness - x))).imag
+        flux = (self.conductivity * root * phase * np.cosh(root * (self.thickness - x))).imag
+        return temperature, flux
+
+    def errors(self, result: dict, rows: slice, dt: float) -> tuple[float, float, float]:
+        """Compare one day of results with an environment of 10 degC with the exact solution.
+
+        Returns the largest temperature error [K] and the relative errors of the flux at the left
+        face and of the daily exergy consumption, which is integrated from the exact entropy
+        generation on a fine grid.
+        """
+        time = np.arange(DAY // dt) * dt
+        cells = result["T"].shape[1]
+        temperature, _ = self.fields((np.arange(cells) + 0.5) * self.dx, time)
+        _, flux = self.fields(np.array([0.0]), time)
+        flux_error = np.abs(result["q_in"][rows, 0] - flux[:, 0]).max() / np.abs(flux).max()
+
+        fine_x = (np.arange(400) + 0.5) * self.thickness / 400
+        fine_t = (np.arange(1440) + 0.5) * DAY / 1440
+        fine_temperature, fine_flux = self.fields(fine_x, fine_t)
+        entropy = fine_flux**2 / (self.conductivity * fine_temperature**2)
+        expected = (10 + KELVIN) * entropy.sum() * (self.thickness / 400) * (DAY / 1440)
+        exergy_error = abs(result["CXcR"][rows].sum() * dt / expected - 1)
+        return np.abs(result["T"][rows] - temperature).max(), flux_error, exergy_error
+
+
 class UnsteadyConductionTest(unittest.TestCase):
     """Compare transient temperatures, fluxes and exergy with solutions the solver does not use."""
 
     def test_daily_cycle_matches_the_analytical_harmonic_solution(self) -> None:
-        """Ten-minute steps reproduce the exact periodic slab solution on the fifth day.
-
-        The left face follows a sine about 20 degC and the right face stays at 20 degC. The
-        exact field is Im(A sinh(m (L - x)) / sinh(m L) exp(i w t)) with m = sqrt(i w / alpha).
-        """
-        thickness, conductivity, capacity, density = 0.2, 1.4, 880, 2400
-        amplitude, omega, dt, dx = 10.0, 2 * np.pi / DAY, 600, 0.01
-        root = np.sqrt(1j * omega * density * capacity / conductivity)
-
-        def exact(x: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            """Return exact temperature [K] and heat flux [W/m2] on a (time, position) grid."""
-            phase = amplitude * np.exp(1j * omega * t)[:, None] / np.sinh(root * thickness)
-            temperature = 20 + KELVIN + (phase * np.sinh(root * (thickness - x))).imag
-            flux = (conductivity * root * phase * np.cosh(root * (thickness - x))).imag
-            return temperature, flux
-
+        """Ten-minute steps reproduce the exact periodic slab solution on the fifth day."""
+        slab, dt = HarmonicSlab(), 600
         time = np.arange(5 * DAY // dt + 1) * dt
-        left = 20 + amplitude * np.sin(omega * time)
-        wall = Construction([Layer(thickness, dx, conductivity, capacity, density)])
-        result = solve(wall, left, np.full(len(time), 20.0), 20.0, dt)
+        result = solve(slab.wall(), slab.left_face(time), np.full(len(time), 20.0), 20.0, dt)
         last_day = slice(4 * DAY // dt, 5 * DAY // dt)
-
-        position = (np.arange(wall.DN) + 0.5) * dx
-        temperature, _ = exact(position, time[last_day])
-        temperature_error = np.abs(result["T"][last_day] - temperature).max()
-
-        _, flux = exact(np.array([0.0]), time[last_day])
-        flux_error = np.abs(result["q_in"][last_day, 0] - flux[:, 0]).max() / np.abs(flux).max()
-
-        fine_x = (np.arange(400) + 0.5) * thickness / 400
-        fine_t = (np.arange(1440) + 0.5) * DAY / 1440
-        temperature, flux = exact(fine_x, fine_t)
-        entropy = flux**2 / (conductivity * temperature**2)
-        expected = (10 + KELVIN) * entropy.sum() * (thickness / 400) * (DAY / 1440)
-        exergy_error = abs(result["CXcR"][last_day].sum() * dt / expected - 1)
-
+        temperature_error, flux_error, exergy_error = slab.errors(result, last_day, dt)
         print(
             f"Harmonic slab: temperature error {temperature_error:.4f} K, "
             f"surface flux {flux_error:.3%}, daily exergy {exergy_error:.3%}",
@@ -285,6 +306,14 @@ class UnsteadyConductionTest(unittest.TestCase):
             hourly = 20 + 10 * np.sin(2 * np.pi * np.arange(49) / 24)
             smooth = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
             solve(smooth, hourly, np.full(49, 20.0), 20.0, 3600)
+
+    def test_later_boundary_values_do_not_excuse_an_earlier_overshoot(self) -> None:
+        """The range at each time covers the initial and boundary temperatures up to that time."""
+        for sign in (1.0, -1.0):
+            boundary = sign * np.array([10.0, 10.0, -10.0])
+            wall = Construction([Layer(0.02, 0.01, 1.0, 1000, 2000)])
+            with self.subTest(sign=sign), self.assertWarnsRegex(RuntimeWarning, "after 1 steps"):
+                solve(wall, boundary, boundary, sign * 20.0, 3600)
 
     def test_number_types_keep_a_wall_in_equilibrium(self) -> None:
         """Single- and extended-precision input leaves a wall at 20 degC between 20 degC boundaries."""
@@ -546,6 +575,258 @@ class ExactTimeIntegrationTest(unittest.TestCase):
             solve(wall, boundary, boundary, 5.0, 60, method="Crank")
 
 
+class PeriodicConductionTest(unittest.TestCase):
+    """Check the repeating state against marching, closed forms and balances over one period."""
+
+    def periodic(
+        self, wall: Construction, left: np.ndarray, right: np.ndarray, dt: float, method: str, environment=10.0
+    ) -> dict:
+        """Solve one period with a constant or given environment temperature and return the results."""
+        wall.solve_periodic_exergy_conduction(np.full(len(left), environment), left, right, dt, method)
+        return wall.results["periodic"]
+
+    def random_day(self, seed: int, points: int) -> np.ndarray:
+        """Return random left and right temperatures [degC] whose first and last values are equal."""
+        values = 12 + np.random.default_rng(seed).normal(0, 6, (2, points))
+        return np.hstack((values, values[:, :1]))
+
+    def test_one_period_equals_the_last_day_of_a_long_run(self) -> None:
+        """Every result matches the fortieth repetition of a random day of even or odd length."""
+        dt = 1800
+        for steps, method in itertools.product((48, 47), ("crank-nicolson", "exact")):
+            day = np.vstack((self.random_day(5, steps), self.random_day(6, steps)[0]))
+            *repeated, environment = np.hstack([day[:, :-1]] * 40 + [day[:, :1]])
+            with self.subTest(steps=steps, method=method), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                marched = solve(layered_wall(), *repeated, 30.0, dt, environment, method)
+                result = self.periodic(layered_wall(), *day[:2], dt, method, day[2])
+                self.assertEqual(set(result), set(marched))
+                for key, value in marched.items():
+                    if isinstance(value, np.ndarray):
+                        self.assertEqual(len(result[key]), steps)
+                        np.testing.assert_allclose(
+                            result[key], value[-steps:], rtol=0, atol=1e-8, err_msg=key
+                        )
+
+    def test_metal_sheet_between_equal_faces_carries_no_heat_across_its_centre(self) -> None:
+        """Faces that rest at 0 or 20 degC for half a year each leave no flux behind."""
+        for steps, method in itertools.product((52560, 52559), ("crank-nicolson", "exact")):
+            with self.subTest(steps=steps, method=method):
+                faces = np.zeros(steps + 1)
+                faces[10:26290] = 20
+                sheet = Construction([Layer(4e-6, 1e-6, 400, 385, 8960)])
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    result = self.periodic(sheet, faces, faces, 600, method)
+                np.testing.assert_allclose(result["q_out"][:, 1], 0, atol=1e-3)
+
+    def test_foil_in_the_middle_of_a_symmetric_wall_carries_no_heat(self) -> None:
+        """No heat crosses the centre of 0.4 um copper between equal layers and equal faces."""
+        slab, insulation = Layer(0.2, 0.05, 1.4, 880, 2400), Layer(0.06, 0.03, 0.04, 1030, 30)
+        foil, faces = Layer(4e-7, 2e-7, 400, 385, 8960), np.array([0.0, 40.0, 0.0])
+        for method, atol in (("crank-nicolson", 1e-3), ("exact", 0.01)):
+            with self.subTest(method=method):
+                wall = Construction([slab, insulation, foil, insulation, slab])
+                result = self.periodic(wall, faces, faces, 600, method)
+                np.testing.assert_allclose(result["q_out"][:, 6], 0, atol=atol)
+
+    def test_two_short_steps_keep_the_steady_mean_of_a_slow_wall(self) -> None:
+        """A period of 20 ns on a wall that takes weeks to settle has the flux of its mean temperatures."""
+        layers = [Layer(4e-6, 1e-6, 400, 385, 8960), Layer(0.1, 0.01, 0.02, 1400, 30), Layer(2, 0.1, 1.4, 880, 2200)]
+        flux = (10 - 100) / (1 / 8 + 4e-6 / 400 + 0.1 / 0.02 + 2 / 1.4 + 1 / 25)
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                wall = Construction(layers)
+                wall.boundary_layer(8, 25)
+                result = self.periodic(wall, np.array([0.0, 20.0, 0.0]), np.full(3, 100.0), 1e-8, method)
+                sides = [result[key][:, cell].mean() for key, cell in (("q_in_half", 0), ("q_out_half", -1))]
+                np.testing.assert_allclose(sides, flux, rtol=0, atol=1e-3)
+
+    def test_shortest_periods(self) -> None:
+        """Two long steps on copper follow the faces, and a single step gives the steady state."""
+        faces = np.array([0.0, 20.0, 0.0])
+        for method, expected in (("crank-nicolson", [10, 10]), ("exact", [0, 20])):
+            with self.subTest(method=method):
+                foil = Construction([Layer(1e-7, 1e-7, 400, 385, 8960)])
+                result = self.periodic(foil, faces, faces, 604800, method)
+                np.testing.assert_allclose(result["T"][:, 0] - KELVIN, expected, rtol=0, atol=1e-9)
+                wall = layered_wall()
+                result = self.periodic(wall, np.zeros(2), np.full(2, 20.0), 60, method)
+                before_node = 1 / 25 + np.cumsum(wall.R) - wall.R / 2
+                steady = 20 * before_node / (1 / 25 + wall.R_tot + 1 / 8)
+                np.testing.assert_allclose(result["T"][0] - KELVIN, steady, rtol=0, atol=1e-9)
+
+    def test_metal_sheet_in_equilibrium_carries_no_heat(self) -> None:
+        """Crank-Nicolson barely damps a 1 um copper cell, but round-off does not add up to a flux."""
+        for steps, method in itertools.product((24, 23, 20000, 19999), ("crank-nicolson", "exact")):
+            with self.subTest(steps=steps, method=method):
+                sheet, warm = Construction([Layer(4e-6, 1e-6, 400, 385, 8960)]), np.full(steps + 1, 20.0)
+                result = self.periodic(sheet, warm, warm, 600, method)
+                for key in ("q", "q_in", "q_out", "q_half"):
+                    np.testing.assert_allclose(result[key], 0, atol=1e-3, err_msg=key)
+
+    def test_metal_sheet_follows_its_faces_for_a_day_and_a_year(self) -> None:
+        """Both faces of 4 um copper swing by 10 K a day, and each half takes up its own heat.
+
+        The sheet settles within microseconds, so no heat crosses its centre and the faces pass the
+        heat that warms half of it.
+        """
+        half_capacity = 2e-6 * 385 * 8960
+        for days, method in itertools.product((1, 366), ("crank-nicolson", "exact")):
+            with self.subTest(days=days, method=method):
+                faces = 20 + 10 * np.sin(2 * np.pi * np.arange(days * 144 + 1) / 144)
+                faces[-1] = faces[0]
+                sheet = Construction([Layer(4e-6, 1e-6, 400, 385, 8960)])
+                result = self.periodic(sheet, faces, faces, 600, method)
+                np.testing.assert_allclose(result["q_out"][:, 1], 0, atol=1e-3)
+                np.testing.assert_allclose(
+                    result["q_in_half"][:, 0], half_capacity * np.diff(faces) / 600, rtol=0, atol=1e-3
+                )
+
+    def test_daily_sine_matches_the_analytical_harmonic_solution(self) -> None:
+        """Both methods reproduce the exact slab solution from the first row on."""
+        slab, dt = HarmonicSlab(), 600
+        left = slab.left_face(np.arange(DAY // dt + 1) * dt)
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                result = self.periodic(slab.wall(), left, np.full(len(left), 20.0), dt, method)
+                temperature_error, flux_error, exergy_error = slab.errors(result, slice(None), dt)
+                self.assertLess(temperature_error, 0.02)
+                self.assertLess(flux_error, 0.01)
+                self.assertLess(exergy_error, 0.01)
+
+    def test_wall_too_slow_to_march_keeps_its_steady_mean(self) -> None:
+        """Hourly cycles on a wall that takes months to settle average to the steady profile.
+
+        Conduction is linear, so the time average of each cell is the steady temperature between
+        the average boundary temperatures.
+        """
+        layers = [Layer(1.0, 0.05, 1.4, 880, 2400), Layer(0.5, 0.05, 0.03, 1030, 30), Layer(1.0, 0.05, 1.4, 880, 2400)]
+        hour, dt = self.random_day(9, 12), 300
+        left, right = hour[:, :-1].mean(axis=1)
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                wall = Construction(layers)
+                wall.boundary_layer(25.0, 8.0)
+                result = self.periodic(wall, *hour, dt, method)
+                before_node = 1 / 25 + np.cumsum(wall.R) - wall.R / 2
+                steady = left + (right - left) * before_node / (1 / 25 + wall.R_tot + 1 / 8)
+                np.testing.assert_allclose(
+                    result["T_half"].mean(axis=0) - KELVIN, steady, rtol=0, atol=1e-7
+                )
+
+    def test_each_cell_returns_all_heat_over_a_period(self) -> None:
+        """Every step balances, the first one included, and a period stores nothing."""
+        rng = np.random.default_rng(12)
+        for case in range(12):
+            layers = [
+                Layer(0.01 * cells, 0.01, *rng.uniform([0.03, 700, 20], [3, 1500, 2500]))
+                for cells in rng.integers(1, 7, rng.integers(1, 4))
+            ]
+            wall = Construction(layers)
+            wall.boundary_layer(*(None if rng.random() < 0.3 else rng.uniform(2, 40) for _ in range(2)))
+            dt, method = float(rng.choice([60, 3600])), ("crank-nicolson", "exact")[case % 2]
+            with self.subTest(case=case, method=method, dt=dt), warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                result = self.periodic(wall, *self.random_day(case, 24), dt, method)
+                following = np.roll(result["T"], -1, axis=0)
+                stored = wall.C * wall.dx * (following - result["T"]) / dt
+                net = result["q_in_half"] - result["q_out_half"]
+                scale = np.abs(result["q_in_half"]).max()
+                np.testing.assert_allclose(net / scale, stored / scale, rtol=0, atol=1e-9)
+                np.testing.assert_allclose(net.mean(axis=0) / scale, 0, atol=1e-9)
+
+    def test_input_that_is_not_one_closed_period_is_rejected(self) -> None:
+        """Open periods name the array and the remedy; unequal lengths and one value also fail."""
+        closed, opened = np.array([10.0, 14.0, 10.0]), np.array([10.0, 14.0, 12.0])
+        for position, name in enumerate(("T0", "Left_BC", "Right_BC")):
+            arrays = [closed] * 3
+            arrays[position] = opened
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, rf"^{name} .*np\.append\({name}, {name}\[0\]\)"):
+                    layered_wall().solve_periodic_exergy_conduction(*arrays, 60)
+                arrays[position] = closed[:1]
+                with self.assertRaisesRegex(ValueError, "same length"):
+                    layered_wall().solve_periodic_exergy_conduction(*arrays, 60)
+        with self.assertRaisesRegex(ValueError, "at least two"):
+            layered_wall().solve_periodic_exergy_conduction(closed[:1], closed[:1], closed[:1], 60)
+        with self.assertRaisesRegex(ValueError, "crank-nicolson"):
+            layered_wall().solve_periodic_exergy_conduction(closed, closed, closed, 60, "euler")
+
+    def test_round_off_between_the_ends_of_a_period_is_ignored(self) -> None:
+        """Ends that differ by 0.9 uK give the closed period, even through a copper sheet."""
+        closed = np.array([10.0, 14.0, 12.0, 10.0])
+        nearly = closed + np.array([0, 0, 0, 9e-7])
+        given = nearly.copy()
+        sheet = Construction([Layer(0.001, 0.001, 400, 385, 8960)])
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                expected = self.periodic(sheet, closed, closed, 3600, method, closed)
+                result = self.periodic(sheet, nearly, nearly, 3600, method, nearly)
+                for key in ("T", "T_half", "T0_half", "q_in", "q_in_half"):
+                    np.testing.assert_array_equal(result[key], expected[key], err_msg=key)
+        np.testing.assert_array_equal(nearly, given)
+        self.periodic(sheet, np.array([0.28, 0.280001]), np.array([20.0, 20.0]), 3600, "exact")
+        with self.assertRaisesRegex(ValueError, "Left_BC must hold one period"):
+            self.periodic(sheet, closed + np.array([0, 0, 0, 2e-6]), closed, 3600, "exact")
+
+    def test_invalid_input_leaves_earlier_results_alone(self) -> None:
+        """Missing values, two-dimensional arrays and an impossible time step raise a clear error."""
+        day = np.array([10.0, 14.0, 12.0, 10.0])
+        wall = layered_wall()
+        before = self.periodic(wall, day, day, 3600, "exact")
+        missing = np.array([10.0, np.nan, 12.0, 10.0])
+        cases = [
+            (position, missing, f"{name} must not contain")
+            for position, name in enumerate(("T0", "Left_BC", "Right_BC"))
+        ]
+        cases += [(1, np.tile(day[:, None], 2), "one-dimensional")]
+        cases += [
+            (3, dt, "dt must be a positive number") for dt in (0, -60, np.nan, np.inf, np.array([60.0]))
+        ]
+        longer = np.append(day, day)
+        for position, value, message in cases:
+            for method in ("crank-nicolson", "exact"):
+                arguments = [day, day, day, 3600, method] if position < 3 else [longer, longer, longer, 3600, method]
+                arguments[position] = value
+                with self.subTest(message=message, value=value, method=method):
+                    with self.assertRaisesRegex(ValueError, message):
+                        wall.solve_periodic_exergy_conduction(*arguments)
+        self.assertIs(wall.results["periodic"], before)
+        self.assertEqual(wall.tN, 4)
+
+    def test_large_steps_warn_only_with_crank_nicolson(self) -> None:
+        """Switching between 0 and 20 degC every 12 hours overshoots with hourly Crank-Nicolson steps."""
+        switched = np.repeat([0.0, 20.0, 0.0], [12, 12, 1])
+        wall = HarmonicSlab().wall()
+        message = r"outside the 0\.000 to 20\.000 °C range of the boundary"
+        with self.assertWarnsRegex(RuntimeWarning, message) as caught:
+            wall.solve_periodic_exergy_conduction(switched, switched, switched, 3600)
+        self.assertEqual(caught.filename, __file__)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = self.periodic(wall, switched, switched, 3600, "exact")
+        self.assertGreaterEqual(result["T"].min() - KELVIN, -1e-9)
+        self.assertLessEqual(result["T"].max() - KELVIN, 20 + 1e-9)
+
+    def test_default_method_is_that_of_the_unsteady_solver(self) -> None:
+        """Without a method name the periodic solver uses Crank-Nicolson as well."""
+        wall, boundary = layered_wall(), np.array([10.0, 14.0, 10.0])
+        wall.solve_periodic_exergy_conduction(boundary, boundary, boundary, 60)
+        self.assertEqual(wall.results["periodic"]["method"], "crank-nicolson")
+
+    def test_unsteady_results_are_kept(self) -> None:
+        """A periodic run adds its own results and leaves those of an earlier unsteady run."""
+        wall, boundary = layered_wall(), np.array([10.0, 14.0, 10.0])
+        unsteady = solve(wall, boundary, boundary, 5.0, 60)
+        periodic = self.periodic(wall, boundary, boundary, 60, "exact")
+        self.assertIs(wall.get_results("unsteady"), unsteady)
+        self.assertIs(wall.get_results("periodic"), periodic)
+        self.assertEqual((periodic["simulation_type"], periodic["method"]), ("periodic", "exact"))
+        np.testing.assert_array_equal(wall.CXcR, periodic["CXcR"])
+
+
 class ExergyTest(unittest.TestCase):
     """Compare exergy consumption with the Gouy-Stodola relation for steady conduction."""
 
@@ -622,6 +903,17 @@ class SummaryTest(unittest.TestCase):
         self.assertAlmostEqual(wall.results["unsteady"]["CXcR"].item(), exergy, places=12)
         solve(wall, np.zeros(2), np.full(2, 30.0), 20.0, 60)
         self.assertIn("Time integration: crank-nicolson", self.summary(wall, "unsteady"))
+
+    def test_periodic_summary_names_the_period(self) -> None:
+        """A periodic run reports its period and the exergy consumed in it."""
+        wall = layered_wall()
+        boundary = 15 + 5 * np.sin(2 * np.pi * np.arange(25) / 24)
+        wall.solve_periodic_exergy_conduction(boundary, boundary, boundary, 3600, "exact")
+        text = self.summary(wall, "periodic")
+        self.assertIn("Repeating period: 24.0 hours", text)
+        self.assertIn("Time integration: exact", text)
+        total = wall.results["periodic"]["CXcR"].sum() * 3.6
+        self.assertIn(f"Total exergy consumption: {total:.6f} kJ/m²", text)
 
     def test_summary_describes_the_requested_simulation(self) -> None:
         """A pseudo-unsteady run has no time step, so it reports a rate and no time integral."""

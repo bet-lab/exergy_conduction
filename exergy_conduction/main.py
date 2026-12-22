@@ -304,9 +304,8 @@ class Construction:
             계산된 온도가 그 시각까지의 초기 온도와 경계 온도 범위를 벗어난 경우. 실제 열전도에서는 생길 수
             없으며, dt가 격자에 비해 커서 "crank-nicolson"의 해가 진동할 때 발생합니다.
         """
-        if method not in ("crank-nicolson", "exact"):
-            raise ValueError(f'method must be "crank-nicolson" or "exact", not {method!r}.')
-        
+        self._check_method(method)
+
         # Initialize results dictionary if not exists
         if not hasattr(self, 'results'):
             self.results = {}
@@ -327,28 +326,130 @@ class Construction:
         tN = len(Left_BC) # Number of time steps
         self.tN = tN  # Store for later use
 
-        # The wall and dt stay the same during one simulation, so the matrices of a time step are computed once.
         boundary = np.column_stack((Left_BC, Right_BC))
+        T, T_half = self._solve_temperatures(boundary, dt, method, T_init)
+        lowest  = np.minimum(np.minimum.accumulate(boundary.min(axis=1)), T[0].min())
+        highest = np.maximum(np.maximum.accumulate(boundary.max(axis=1)), T[0].max())
+        self._warn_outside_physical_range(T, lowest, highest, "initial and boundary temperatures so far", dt)
+        self._store_transient_results('unsteady', T, T_half, boundary, T0, dt, method)
+
+    def solve_periodic_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, dt: float, method: str = "crank-nicolson"):
+        """
+        한 주기의 경계 온도가 끝없이 반복될 때의 온도, 열류, 엑서지 소비율을 계산합니다.
+
+        같은 주기를 충분히 오래 반복한 solve_unsteady_exergy_conduction의 마지막 주기와 같은 결과를 초기 온도와
+        예비 계산 없이 구합니다. 배열의 n번째 값은 시각 n*dt의 온도이며, 주기의 시작과 끝을 모두 포함합니다.
+
+        Parameters:
+        -----------
+        T0 : np.ndarray
+            - unit [°C]
+            - 외기 온도(환경 온도) 배열
+        Left_BC : np.ndarray
+            - unit [°C]
+            - 왼쪽 경계 온도 배열
+        Right_BC : np.ndarray
+            - unit [°C]
+            - 오른쪽 경계 온도 배열
+        dt : float
+            - unit [s]
+            - 시간 간격
+        method : str
+            - "crank-nicolson" (기본값) 또는 "exact". solve_unsteady_exergy_conduction과 같음
+
+        Returns:
+        --------
+        None
+            결과는 self.results['periodic'] 딕셔너리에 저장됩니다. 항목은 self.results['unsteady']와 같으며,
+            첫 행의 열류도 다른 행과 같이 계산한 값입니다.
+
+        Raises:
+        -------
+        ValueError
+            dt가 양수가 아니거나, 배열에 NaN이나 무한대가 있거나, 세 배열의 길이가 다르거나, 첫 값과 마지막 값의
+            차이가 1e-6 K보다 큰 경우. 이보다 작은 차이는 반올림 오차로 보고 마지막 값을 첫 값으로 바꿉니다.
+
+        Warns:
+        ------
+        RuntimeWarning
+            계산된 온도가 한 주기의 경계 온도 범위를 벗어난 경우
+        """
+        self._check_method(method)
+        if np.ndim(dt) or not 0 < dt < np.inf:
+            raise ValueError(f"dt must be a positive number of seconds, not {dt!r}.")
+        T0, Left_BC, Right_BC = (_to_float_array(arr) for arr in (T0, Left_BC, Right_BC))
+        if not T0.shape == Left_BC.shape == Right_BC.shape == (T0.size,) or T0.size < 2:
+            raise ValueError("T0, Left_BC and Right_BC must be one-dimensional with the same length of at least two.")
+        for name, arr in (("T0", T0), ("Left_BC", Left_BC), ("Right_BC", Right_BC)):
+            if not np.isfinite(arr).all():
+                raise ValueError(f"{name} must not contain missing or infinite values.")
+            if abs(arr[-1] - arr[0]) > 1e-6:
+                raise ValueError(
+                    f"{name} must hold one period including both ends, so its first and last values must be equal. "
+                    f"If the end is missing, append the first value: np.append({name}, {name}[0])."
+                )
+        T0, Left_BC, Right_BC = (C2K(np.append(arr[:-1], arr[0])) for arr in (T0, Left_BC, Right_BC))
+
+        if not hasattr(self, 'results'):
+            self.results = {}
+        self.tN = len(Left_BC)
+
+        boundary = np.column_stack((Left_BC, Right_BC))
+        T, T_half = self._solve_temperatures(boundary, dt, method)
+        lowest, highest = (np.full(len(T), limit) for limit in (boundary.min(), boundary.max()))
+        self._warn_outside_physical_range(T, lowest, highest, "boundary temperatures", dt)
+        self._store_transient_results('periodic', T, T_half, boundary, T0, dt, method)
+
+    @staticmethod
+    def _check_method(method: str) -> None:
+        """시간 적분 방법의 이름이 아니면 ValueError를 냅니다."""
+        if method not in ("crank-nicolson", "exact"):
+            raise ValueError(f'method must be "crank-nicolson" or "exact", not {method!r}.')
+
+    def _solve_temperatures(self, boundary: np.ndarray, dt: float, method: str, T_init: float | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """
+        모든 시각의 셀 온도, shape (tN, DN)와 스텝마다의 평균 온도, shape (tN-1, DN)를 계산합니다.
+        T_init이 None이면 초기 온도에서 시작하는 대신 boundary가 반복될 때의 온도를 구합니다.
+        """
+        K_left, K_right = self._neighbour_conductances()
+        wall = np.append(K_left, K_right[-1]), self.dx * self.C, dt
+        # The wall and dt stay the same during one simulation, so the matrices of a time step are computed once.
         if method == "exact":
-            K_left, K_right = self._neighbour_conductances()
-            step, mean = time_steps.exact(np.append(K_left, K_right[-1]), self.dx * self.C, dt)
-        else:
+            step, mean = time_steps.exact(*wall)
+        elif T_init is not None:
             step = time_steps.crank_nicolson(*self._linear_system(), dt)
-        T = time_steps.march(step, boundary, T_init)
+        T = time_steps.repeating_state(*wall, boundary, method) if T_init is None else time_steps.march(step, boundary, T_init)
+        if method == "exact":
+            return T, mean.apply(T[:-1], boundary[:-1], boundary[1:])
+        return T, midpoint_interpolate(T, axis=0)
+
+    def _store_transient_results(self, simulation_type: str, T: np.ndarray, T_half: np.ndarray, boundary: np.ndarray, T0: np.ndarray, dt: float, method: str) -> None:
+        """
+        셀 온도에서 표면 온도, 열류, 엑서지 소비율을 계산해 self.results[simulation_type]과 속성에 저장합니다.
+
+        Parameters:
+        -----------
+        simulation_type : str
+            'unsteady' 또는 'periodic'
+        T, T_half : np.ndarray
+            _solve_temperatures가 계산한 셀 온도와 스텝 평균 온도 [K]
+        boundary : np.ndarray
+            왼쪽, 오른쪽 경계 온도 [K], shape (tN, 2)
+        T0 : np.ndarray
+            환경 온도 [K], shape (tN,)
+        dt, method
+            결과에 함께 저장할 시간 간격 [s]과 시간 적분 방법
+        """
         T_L, T_R, q_in, q_out = self._surface_temperatures_and_fluxes(T, boundary)
 
         # The half arrays hold the mean over each time step, shape (tN-1, DN)
-        if method == "exact":
-            T_half = mean.apply(T[:-1], boundary[:-1], boundary[1:])
-            T_L_half, T_R_half, q_in_half, q_out_half = self._surface_temperatures_and_fluxes(
-                T_half, midpoint_interpolate(boundary, axis=0)
-            )
-        else:
-            self._warn_outside_physical_range(T, Left_BC, Right_BC, dt)
+        if simulation_type == 'unsteady' and method == "crank-nicolson":
             # The first row holds the initial temperature at the surfaces and zero heat flux.
             T_L[0], T_R[0], q_in[0], q_out[0] = T[0], T[0], 0, 0
-            T_half, T_L_half, T_R_half, q_in_half, q_out_half = (
-                midpoint_interpolate(arr, axis=0) for arr in (T, T_L, T_R, q_in, q_out)
+            T_L_half, T_R_half, q_in_half, q_out_half = (midpoint_interpolate(arr, axis=0) for arr in (T_L, T_R, q_in, q_out))
+        else:
+            T_L_half, T_R_half, q_in_half, q_out_half = self._surface_temperatures_and_fluxes(
+                T_half, midpoint_interpolate(boundary, axis=0)
             )
         q      = (q_in + q_out)/2
         q_half = (q_in_half + q_out_half)/2
@@ -361,7 +462,7 @@ class Construction:
         CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
         
         # Store all results in dictionary
-        self.results['unsteady'] = {
+        self.results[simulation_type] = {
             'T': eliminate_last_row(T),           # Node temperatures [K]
             'T_L': eliminate_last_row(T_L),       # Left surface temperatures [K]
             'T_R': eliminate_last_row(T_R),       # Right surface temperatures [K]
@@ -378,7 +479,7 @@ class Construction:
             'CXcR': CXcR,     # Exergy consumption rate [W/m2]
             'dt': dt,         # Time step [s]
             'method': method, # Time integration method
-            'simulation_type': 'unsteady'
+            'simulation_type': simulation_type
         }
         
         # For backward compatibility, also set as direct attributes
@@ -457,27 +558,28 @@ class Construction:
         q_out[:,-1]  = self.K_R[-1]*(T[:,-1] - T_R[:,-1])
         return T_L, T_R, q_in, q_out
 
-    def _warn_outside_physical_range(self, T: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, dt: float) -> None:
+    def _warn_outside_physical_range(self, T: np.ndarray, lowest: np.ndarray, highest: np.ndarray, limits: str, dt: float) -> None:
         """
-        dt가 커서 온도가 그 시각까지의 초기 온도와 경계 온도 범위를 1 mK 넘게 벗어나면 RuntimeWarning을 냅니다.
+        dt가 커서 온도가 실제 열전도에서 가능한 범위를 1 mK 넘게 벗어나면 RuntimeWarning을 냅니다.
         메시지에는 가장 크게 벗어난 시각의 온도와 범위를 적습니다.
 
         메시지의 dt 한계는 모든 셀에서 2*dx*C >= dt*(1/R_L + 1/R_R)를 만족하는 최대 시간 간격입니다(대류 열저항
         포함). 이 이하에서는 진동으로 범위를 벗어날 수 없으므로, 벗어난 값은 반올림 오차로 보고 경고하지 않습니다.
-        충분조건이므로 더 큰 dt가 항상 문제가 되지는 않습니다. 입력에 NaN이 있으면 판정하지 않습니다.
+        충분조건이므로 더 큰 dt가 항상 문제가 되지는 않습니다. "exact"의 해는 dt와 관계없이 범위 안에 있습니다.
+        입력에 NaN이 있으면 판정하지 않습니다.
 
         Parameters:
         -----------
         T : np.ndarray
-            노드 온도 [K], shape (tN, DN). 첫 행은 초기 온도
-        Left_BC, Right_BC : np.ndarray
-            경계 온도 [K], shape (tN,)
+            노드 온도 [K], shape (tN, DN)
+        lowest, highest : np.ndarray
+            시각마다 가능한 최저, 최고 온도 [K], shape (tN,)
+        limits : str
+            그 범위를 정한 온도의 이름. 메시지에 씀
         dt : float
             시간 간격 [s]
         """
-        lowest  = np.minimum(np.minimum.accumulate(np.minimum(Left_BC, Right_BC)), T[0].min())
-        highest = np.maximum(np.maximum.accumulate(np.maximum(Left_BC, Right_BC)), T[0].max())
-        excess  = np.maximum(lowest - T.min(axis=1), T.max(axis=1) - highest)
+        excess = np.maximum(lowest - T.min(axis=1), T.max(axis=1) - highest)
         n = np.argmax(excess)
         K_left, K_right = self._neighbour_conductances()
         dt_limit = np.min(2 * self.dx * self.C / (K_left + K_right))
@@ -486,8 +588,8 @@ class Construction:
         # The 0.999 keeps the rounded value in the message below the exact limit.
         warnings.warn(
             f"With dt={dt:g} s, node temperatures after {n} steps span {K2C(T[n].min()):.3f} to {K2C(T[n].max()):.3f} °C, "
-            f"outside the {K2C(lowest[n]):.3f} to {K2C(highest[n]):.3f} °C range of the initial and boundary temperatures "
-            f"so far. Use a smaller time step; dt <= {0.999 * dt_limit:.4g} s rules this out for this wall.",
+            f"outside the {K2C(lowest[n]):.3f} to {K2C(highest[n]):.3f} °C range of the {limits}. "
+            f"Use a smaller time step; dt <= {0.999 * dt_limit:.4g} s rules this out for this wall.",
             RuntimeWarning,
             stacklevel=3,
         )
@@ -604,13 +706,13 @@ class Construction:
         """
         시뮬레이션 완료 후 전반적인 결과 요약을 출력하는 메서드입니다.
 
-        벽체 전체의 평균 엑서지 소비율 [W/m²]을 출력하고, 시간 간격이 있는 'unsteady' 결과에는 이를 시간으로
-        적분한 총 엑서지 소비량 [kJ/m²]을 함께 출력합니다.
+        벽체 전체의 평균 엑서지 소비율 [W/m²]을 출력하고, 시간 간격이 있는 'unsteady'와 'periodic' 결과에는 이를
+        시간으로 적분한 총 엑서지 소비량 [kJ/m²]을 함께 출력합니다.
         
         Parameters:
         -----------
         simulation_type : str
-            출력할 시뮬레이션 유형 ('unsteady' 또는 'pseudo_unsteady')
+            출력할 시뮬레이션 유형 ('unsteady', 'periodic' 또는 'pseudo_unsteady')
         """
         # Check if results exist
         if not hasattr(self, 'results') or simulation_type not in self.results:
@@ -639,7 +741,8 @@ class Construction:
         print(f"   • Time steps: {steps}")
         if dt is not None:
             print(f"   • Time interval: {dt} seconds ({dt/60:.1f} minutes)")
-            print(f"   • Total simulation time: {steps * dt / 3600:.1f} hours")
+            duration = "Repeating period" if simulation_type == 'periodic' else "Total simulation time"
+            print(f"   • {duration}: {steps * dt / 3600:.1f} hours")
             print(f"   • Time integration: {results['method']}")
         print()
         
@@ -713,7 +816,7 @@ class Construction:
         Parameters:
         -----------
         simulation_type : str
-            반환할 시뮬레이션 유형 ('unsteady' 또는 'pseudo_unsteady')
+            반환할 시뮬레이션 유형 ('unsteady', 'periodic' 또는 'pseudo_unsteady')
             
         Returns:
         --------

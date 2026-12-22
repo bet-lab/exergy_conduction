@@ -55,10 +55,6 @@ def exact(K: np.ndarray, capacity: np.ndarray, dt: float) -> tuple[StepMatrices,
     경계 온도 u의 정상상태 온도는 steady @ u입니다. 온도와 정상상태의 차이는 모드마다 다른 속도로 줄어드는
     지수함수이고, phi1과 phi2는 그 지수함수와, 스텝 안에서 선형으로 변하는 u의 영향을 적분한 계수입니다.
 
-    감쇠 속도는 G를 열용량의 제곱근으로 양쪽에서 나눈 행렬의 고윳값입니다. 고윳값을 직접 구하지 않고 그 제곱근인
-    특이값을 구합니다. 얇은 금속과 단열재가 함께 있어 감쇠 속도가 10**14배 다르면, 고윳값을 직접 구할 때는 느린
-    모드가 반올림 오차에 묻히지만 특이값은 10**7배만 달라서 느린 모드의 유효숫자가 남습니다.
-
     Parameters:
     -----------
     K : np.ndarray
@@ -66,19 +62,39 @@ def exact(K: np.ndarray, capacity: np.ndarray, dt: float) -> tuple[StepMatrices,
     capacity, dt
         crank_nicolson과 같음
     """
-    N = len(capacity)
-    root = np.sqrt(capacity)
-    difference = np.diff(np.eye(N + 2), axis=0)[:, 1:-1]  # 경계 온도가 0일 때 이웃한 두 점의 온도 차
-    _, singular, modes = np.linalg.svd(np.sqrt(K)[:, None] * difference / root, full_matrices=False)
-    x = singular**2 * float(dt)
-    decay, phi1, phi2 = ((modes.T / root[:, None] * f) @ (modes * root) for f in (np.exp(-x), *_phi_functions(x)))
-
-    R_from_left, R_from_right = np.cumsum(1/K)[:-1], np.cumsum(1/K[::-1])[-2::-1]
-    steady = np.column_stack((R_from_right, R_from_left)) / np.sum(1/K)
+    rates, to_modes, to_cells = _modes(K, capacity)
+    x = rates * float(dt)
+    decay, phi1, phi2 = ((to_cells * f) @ to_modes for f in (np.exp(-x), *_phi_functions(x)))
+    steady = _steady_state(K)
     return (
         StepMatrices(decay, (phi1 - decay) @ steady, steady - phi1 @ steady),
         StepMatrices(phi1, steady/2 - (phi1 - phi2) @ steady, steady/2 - phi2 @ steady),
     )
+
+
+def _modes(K: np.ndarray, capacity: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """
+    경계 온도가 0일 때 서로 영향을 주지 않고 exp(-rates * t)로 줄어드는 온도 분포(모드)를 구합니다.
+
+    감쇠 속도는 G를 열용량의 제곱근으로 양쪽에서 나눈 행렬의 고윳값입니다. 고윳값을 직접 구하지 않고 그 제곱근인
+    특이값을 구합니다. 얇은 금속과 단열재가 함께 있어 감쇠 속도가 10**14배 다르면, 고윳값을 직접 구할 때는 느린
+    모드가 반올림 오차에 묻히지만 특이값은 10**7배만 달라서 느린 모드의 유효숫자가 남습니다.
+
+    Returns:
+    --------
+    tuple[np.ndarray, np.ndarray, np.ndarray]
+        rates [1/s], shape (N,)와, 셀 온도를 모드의 크기로 바꾸는 행렬, 모드의 크기를 셀 온도로 바꾸는 행렬, shape (N, N)
+    """
+    root = np.sqrt(capacity)
+    difference = np.diff(np.eye(len(capacity) + 2), axis=0)[:, 1:-1]  # 경계 온도가 0일 때 이웃한 두 점의 온도 차
+    _, singular, modes = np.linalg.svd(np.sqrt(K)[:, None] * difference / root, full_matrices=False)
+    return singular**2, modes * root, modes.T / root[:, None]
+
+
+def _steady_state(K: np.ndarray) -> np.ndarray:
+    """왼쪽, 오른쪽 경계 온도 1 K마다의 정상상태 셀 온도, shape (N, 2)를 직렬 열저항의 비로 계산합니다."""
+    R_from_left, R_from_right = np.cumsum(1/K)[:-1], np.cumsum(1/K[::-1])[-2::-1]
+    return np.column_stack((R_from_right, R_from_left)) / np.sum(1/K)
 
 
 def _phi_functions(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -121,3 +137,53 @@ def march(step: StepMatrices, u: np.ndarray, T_init: float) -> np.ndarray:
     for n in tqdm(range(len(from_inputs))):
         T[n+1] = step.P @ T[n] + from_inputs[n]
     return T
+
+
+def repeating_state(K: np.ndarray, capacity: np.ndarray, dt: float, u: np.ndarray, method: str) -> np.ndarray:
+    """
+    한 주기의 입력이 끝없이 반복될 때의 셀 온도를 계산합니다. 주기의 시작 온도와 끝 온도가 같습니다.
+
+    셀 온도와 정상상태의 차이 V = T - steady @ u는 모드마다 V[n+1] = p * V[n] - a * (u[n+1] - u[n])을 만족합니다.
+    x가 감쇠 속도와 dt의 곱일 때 Crank-Nicolson은 p = (2 - x)/(2 + x), a = 2/(2 + x)이고, 정확한 적분은
+    p = exp(-x), a = phi1입니다. 입력을 주기의 사인파로 나누면 한 스텝에 z배가 되는 사인파의 답은
+    V = -a * (z - 1)/(z - p) * u입니다. 평균(z = 1)에서는 V가 0이므로 온도의 평균은 정상상태와 같습니다.
+
+    주기를 따라 온도를 차례로 계산하거나 연립방정식을 풀지 않습니다. 그 방법은 얇은 금속이나 아주 느린 벽에서
+    스텝마다 생기는 반올림 오차를 쌓거나 키웁니다.
+
+    Parameters:
+    -----------
+    K, capacity, dt
+        exact와 같음
+    u : np.ndarray
+        주기의 양 끝을 모두 포함한 시각마다의 경계 온도, shape (M+1, 2). 첫 행과 마지막 행이 같아야 함
+    method : str
+        "crank-nicolson" 또는 "exact". 같은 방법의 march가 다가가는 상태를 계산함
+
+    Returns:
+    --------
+    np.ndarray
+        셀 온도, shape (M+1, N)
+    """
+    rates, to_modes, to_cells = _modes(K, capacity)
+    steady = _steady_state(K)
+    M = len(u) - 1
+    x = rates * float(dt)
+    half_turn = np.pi * np.arange(1, M//2 + 1)[:, None] / M  # 주기에 k번 반복되는 사인파가 한 스텝에 도는 각의 절반
+    if method == "exact":
+        z_minus_1 = 2j * np.sin(half_turn) * np.exp(1j * half_turn)
+        phi1, _ = _phi_functions(x)
+        lag = phi1 * z_minus_1 / (z_minus_1 + x * phi1)
+    else:
+        turn = 2j * np.sin(half_turn)
+        lag = turn / (turn + x * np.cos(half_turn))
+        if M % 2 == 0:
+            # Crank-Nicolson은 스텝 양 끝 입력의 평균만 쓰므로, 스텝마다 부호가 바뀌는 성분은 온도에 영향이 없음
+            sign = np.where(np.arange(M + 1) % 2, -1.0, 1.0)[:, None]
+            u = u - sign * (sign * u)[:-1].mean(axis=0)
+
+    spectrum = np.fft.rfft(u[:-1] - u[0], axis=0) @ (to_modes @ steady).T
+    spectrum[0] = 0
+    spectrum[1:] *= lag
+    V = -np.fft.irfft(spectrum, n=M, axis=0) @ to_cells.T
+    return u @ steady.T + np.vstack((V, V[:1]))
