@@ -375,7 +375,7 @@ class Construction:
             계산된 온도가 한 주기의 경계 온도 범위를 벗어난 경우
         """
         self._check_method(method)
-        if not 0 < dt < np.inf:
+        if np.ndim(dt) or not 0 < dt < np.inf:
             raise ValueError(f"dt must be a positive number of seconds, not {dt!r}.")
         T0, Left_BC, Right_BC = (C2K(_to_float_array(arr)) for arr in (T0, Left_BC, Right_BC))
         if not T0.shape == Left_BC.shape == Right_BC.shape == (T0.size,) or T0.size < 2:
@@ -417,11 +417,18 @@ class Construction:
             step, mean = time_steps.exact(np.append(K_left, K_right[-1]), self.dx * self.C, dt)
         else:
             step = time_steps.crank_nicolson(*self._linear_system(), dt)
-        T = time_steps.repeating_state(step, boundary) if T_init is None else time_steps.march(step, boundary, T_init)
+        if T_init is None:
+            # 절대온도로 계산하면 약 300 K의 반올림 오차가 스텝마다 쌓이고, 얇은 금속의 Crank-Nicolson 해에서는 거의
+            # 줄지 않음. 기준 온도와의 차이만 계산하면 오차가 온도 변화의 크기에 비례함
+            reference = (boundary.min() + boundary.max()) / 2
+            T = time_steps.repeating_state(step, boundary - reference)
+            if method == "crank-nicolson":
+                T = time_steps.remove_alternation(T)
+            T += reference
+        else:
+            T = time_steps.march(step, boundary, T_init)
         if method == "exact":
             return T, mean.apply(T[:-1], boundary[:-1], boundary[1:])
-        if T_init is None:
-            T = time_steps.remove_alternation(T)
         return T, midpoint_interpolate(T, axis=0)
 
     def _store_transient_results(self, simulation_type: str, T: np.ndarray, T_half: np.ndarray, boundary: np.ndarray, T0: np.ndarray, dt: float, method: str) -> None:

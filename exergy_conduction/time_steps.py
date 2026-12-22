@@ -126,8 +126,9 @@ def march(step: StepMatrices, u: np.ndarray, T_init: float) -> np.ndarray:
 def repeating_state(step: StepMatrices, u: np.ndarray) -> np.ndarray:
     """
     한 주기의 입력이 끝없이 반복될 때의 셀 온도를 계산합니다. 주기의 시작 온도와 끝 온도가 같습니다.
+    모든 온도를 같은 기준 온도와의 차이로 넣으면 결과도 그 차이입니다.
 
-    0 K에서 시작해 한 주기를 계산한 끝 온도가 r이면, 시작 온도 T에서는 끝 온도가 P**M @ T + r입니다(M은 스텝 수).
+    0에서 시작해 한 주기를 계산한 끝 온도가 r이면, 시작 온도 T에서는 끝 온도가 P**M @ T + r입니다(M은 스텝 수).
     이 값이 T와 같다는 방정식을 풀어 시작 온도를 구하므로 여러 주기를 미리 계산할 필요가 없습니다.
 
     Parameters:
@@ -140,7 +141,7 @@ def repeating_state(step: StepMatrices, u: np.ndarray) -> np.ndarray:
     Returns:
     --------
     np.ndarray
-        셀 온도 [K], shape (M+1, N)
+        셀 온도, shape (M+1, N)
     """
     one_period = np.linalg.matrix_power(step.P, len(u) - 1)
     T_start = np.linalg.solve(np.eye(len(one_period)) - one_period, march(step, u, 0.0)[-1])

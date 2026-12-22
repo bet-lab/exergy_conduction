@@ -609,13 +609,31 @@ class PeriodicConductionTest(unittest.TestCase):
                         )
 
     def test_metal_sheet_in_equilibrium_carries_no_heat(self) -> None:
-        """Crank-Nicolson barely damps a 10 um copper cell, but round-off does not add up to a flux."""
-        for steps, method in itertools.product((24, 23), ("crank-nicolson", "exact")):
+        """Crank-Nicolson barely damps a 1 um copper cell, but round-off does not add up to a flux."""
+        for steps, method in itertools.product((24, 23, 20000, 19999), ("crank-nicolson", "exact")):
             with self.subTest(steps=steps, method=method):
-                sheet, warm = Construction([Layer(4e-5, 1e-5, 400, 385, 8960)]), np.full(steps + 1, 20.0)
-                result = self.periodic(sheet, warm, warm, 3600, method)
+                sheet, warm = Construction([Layer(4e-6, 1e-6, 400, 385, 8960)]), np.full(steps + 1, 20.0)
+                result = self.periodic(sheet, warm, warm, 600, method)
                 for key in ("q", "q_in", "q_out", "q_half"):
-                    np.testing.assert_allclose(result[key], 0, atol=0.01, err_msg=key)
+                    np.testing.assert_allclose(result[key], 0, atol=1e-3, err_msg=key)
+
+    def test_metal_sheet_follows_its_faces_for_a_day_and_a_year(self) -> None:
+        """Both faces of 4 um copper swing by 10 K a day, and each half takes up its own heat.
+
+        The sheet settles within microseconds, so no heat crosses its centre and the faces pass the
+        heat that warms half of it.
+        """
+        half_capacity = 2e-6 * 385 * 8960
+        for days, method in itertools.product((1, 366), ("crank-nicolson", "exact")):
+            with self.subTest(days=days, method=method):
+                faces = 20 + 10 * np.sin(2 * np.pi * np.arange(days * 144 + 1) / 144)
+                faces[-1] = faces[0]
+                sheet = Construction([Layer(4e-6, 1e-6, 400, 385, 8960)])
+                result = self.periodic(sheet, faces, faces, 600, method)
+                np.testing.assert_allclose(result["q_out"][:, 1], 0, atol=1e-3)
+                np.testing.assert_allclose(
+                    result["q_in_half"][:, 0], half_capacity * np.diff(faces) / 600, rtol=0, atol=1e-3
+                )
 
     def test_daily_sine_matches_the_analytical_harmonic_solution(self) -> None:
         """Both methods reproduce the exact slab solution from the first row on."""
@@ -715,10 +733,13 @@ class PeriodicConductionTest(unittest.TestCase):
             for position, name in enumerate(("T0", "Left_BC", "Right_BC"))
         ]
         cases += [(1, np.tile(day[:, None], 2), "one-dimensional")]
-        cases += [(3, dt, "dt must be a positive number") for dt in (0, -60, np.nan, np.inf)]
+        cases += [
+            (3, dt, "dt must be a positive number") for dt in (0, -60, np.nan, np.inf, np.array([60.0]))
+        ]
+        longer = np.append(day, day)
         for position, value, message in cases:
             for method in ("crank-nicolson", "exact"):
-                arguments = [day, day, day, 3600, method]
+                arguments = [day, day, day, 3600, method] if position < 3 else [longer, longer, longer, 3600, method]
                 arguments[position] = value
                 with self.subTest(message=message, value=value, method=method):
                     with self.assertRaisesRegex(ValueError, message):
