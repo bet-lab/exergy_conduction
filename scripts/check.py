@@ -66,7 +66,7 @@ def main() -> None:
         "CMAKE_BUILD_PARALLEL_LEVEL", "CARGO_BUILD_JOBS", "MAX_JOBS",
     ):
         env[name] = "1"
-    env.update(MAKEFLAGS="-j1", MPLBACKEND="Agg")
+    env.update(MAKEFLAGS="-j1", MPLBACKEND="Agg", TQDM_DISABLE="1")
 
     with TemporaryDirectory(prefix="exergy-conduction-ci-") as work:
         venv = Path(work) / "venv"
@@ -102,11 +102,16 @@ def main() -> None:
             )
         else:
             run("uv", "lock", "--check", "--python", python)
-            run("uv", "sync", "--locked", "--no-editable", "--python", python)
+            # uv reuses a cached build while pyproject.toml is unchanged, even if the solver changed.
+            run(
+                "uv", "sync", "--locked", "--no-editable",
+                "--refresh-package", "exergy-conduction", "--python", python,
+            )
         run("uv", "pip", "list", "--format", "freeze", "--python", python)
         check_installed_git_source(python, env)
         run("uv", "pip", "check", "--python", python)
-        run(python, "-IB", ROOT / "tests/test_tdma.py", cwd=Path(work))
+        for suite in ("test_tdma.py", "test_exergy.py"):
+            run(python, "-IB", ROOT / "tests" / suite, cwd=Path(work))
 
 
 if __name__ == "__main__":

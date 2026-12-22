@@ -71,7 +71,7 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
           cache-suffix: locked-python-${{ matrix.python }}
-      - name: Check lock, installed dependencies and TDMA
+      - name: Check lock, installed dependencies and numerical results
         env:
           TEST_PYTHON: ${{ matrix.python }}
         run: uv run --no-project --python 3.12 scripts/check.py locked "$TEST_PYTHON"
