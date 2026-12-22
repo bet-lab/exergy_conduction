@@ -28,6 +28,9 @@ Changes that affect numerical results, printed values or installation.
 - The new `solve_periodic_exergy_conduction` returns the repeating state for boundary
   temperatures of one period, without an initial temperature or warm-up periods. Its results are
   stored under `periodic` with the entries of the unsteady results.
+- All results hold the exergy balance of the wall with its air films in the new entries `X_in`,
+  `X_out`, `X_stored`, `CXcR_film_left`, `CXcR_film_right` and `X_residual`, and the printed summary
+  shows it. `CXcR` still covers the wall alone.
 - `paper/PU_vs_FU_homogeneous` has a new script, `Run.1 kCErrorRefined.py`, that recalculates the
   Run.1 error map on a grid of 0.1 to 1 mm. The 1 cm cells of the original scripts are too coarse
   for low conductivity: they understate the error by 5.1 percentage points at k = 0.01 W/mK and
@@ -35,10 +38,10 @@ Changes that affect numerical results, printed values or installation.
   `data/kCError_refined_alpha.csv`. The existing data files and figures are unchanged.
 - `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
   range set by the initial and boundary temperatures.
-- `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
-  previously added up rates, so the value depended on the number of steps. It also reports the
-  time interval, the duration and the average rate over the whole wall. The heat flux range,
-  average and maximum of an unsteady run now describe the averages over the time steps instead of
-  the values at the step starts.
+- `print_simulation_summary` reports the total exergy consumption of the wall, without the air films,
+  as a time integral in kJ/m². It previously added up rates, so the value depended on the number of
+  steps. It also reports the time interval, the duration and the average rate over the whole wall.
+  The heat flux range, average and maximum of an unsteady run now describe the averages over the
+  time steps instead of the values at the step starts.
 - Installing the package brings in NumPy, pandas and tqdm only. The figure and notebook
   packages moved to the `figures` dependency group, which `uv sync` still installs by default.

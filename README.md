@@ -392,7 +392,13 @@ at time `n * dt`, and boundary temperatures vary linearly within a step. See
 - `T_R_half`: Right surface temperatures averaged over each step [K], shape `(tN-1, DN)`
 - `T0_half`: Environment temperatures averaged over each step [K], shape `(tN-1, 1)`
 - `q_half`, `q_in_half`, `q_out_half`: Heat fluxes averaged over each step [W/m²], shape `(tN-1, DN)`
-- `CXcR`: Exergy consumption rate [W/m²], shape `(tN-1, DN)`
+- `CXcR`: Exergy consumption rate of the wall [W/m²], shape `(tN-1, DN)`
+- `X_in`, `X_out`: Exergy flow through the left and right boundary [W/m²], shape `(tN-1,)`. Positive
+  from left to right, like the heat flux.
+- `X_stored`: Exergy storage rate [W/m²], shape `(tN-1, DN)`
+- `CXcR_film_left`, `CXcR_film_right`: Exergy consumption rate of the air films [W/m²], shape
+  `(tN-1,)`. Zero without a convection coefficient.
+- `X_residual`: Part of the exergy balance that the other entries leave open [W/m²], shape `(tN-1,)`
 - `dt`: Time step [s]
 - `method`: Time integration method
 - `simulation_type`: 'unsteady'
@@ -447,7 +453,14 @@ Solve pseudo-unsteady-state exergy conduction problem.
 - `q`: Heat flux [W/m²], shape `(tN, 1)` (spatially constant)
 - `q_intf`: Interface heat flux [W/m²], shape `(tN, DN+1)`
 - `q_node`: Node heat flux [W/m²], shape `(tN, DN)`
-- `CXcR`: Exergy consumption rate [W/m²], shape `(tN, DN)`
+- `CXcR`: Exergy consumption rate of the wall [W/m²], shape `(tN, DN)`
+- `X_in`, `X_out`: Exergy flow through the left and right boundary [W/m²], shape `(tN,)`. Positive
+  from left to right, like the heat flux.
+- `X_stored`: Exergy storage rate [W/m²], shape `(tN, DN)`. Zero, because a
+  steady state stores nothing.
+- `CXcR_film_left`, `CXcR_film_right`: Exergy consumption rate of the air films [W/m²], shape
+  `(tN,)`. Zero without a convection coefficient.
+- `X_residual`: Part of the exergy balance that the other entries leave open [W/m²], shape `(tN,)`
 - `R_L_cumsum`: Cumulative left resistances
 - `R_cumsum`: Cumulative resistances
 - `simulation_type`: 'pseudo_unsteady'
@@ -467,6 +480,7 @@ Print comprehensive simulation summary.
 - Heat flux analysis
 - Exergy consumption analysis: average rate over the whole wall [W/m²] and, for unsteady and
   periodic results, the total over the simulated time or period [kJ/m²]
+- Exergy balance: average rates [W/m²], including the air films
 - Layer details
 
 ##### `get_results(simulation_type='unsteady')`
@@ -514,7 +528,7 @@ List all available simulation results.
 ### Heat Transfer
 - Heat flux (`q`): [W/m²]
 - Convection coefficient (`h_c`): [W/m²K]
-- Exergy consumption rate (`CXcR`): [W/m²]
+- Exergy flow, storage and consumption rates (`X_in`, `X_stored`, `CXcR`, ...): [W/m²]
 
 ## Notes
 
@@ -583,6 +597,31 @@ With both methods, the exergy consumption of a step uses the average heat flux, 
 environment temperature of that step. The estimate can be too high or too low when conditions
 change within a step, and can vanish when the flux reverses. Reduce `dt` until the exergy
 consumption no longer changes. Neither method removes the error of a coarse grid (`dx`).
+
+### Exergy Balance
+
+`CXcR` covers the cells of the wall. Heat also passes the air films set by `boundary_layer`, and
+these consume exergy too: in a 20 cm concrete wall (`k=1.4`) between 0 °C and 20 °C air with
+coefficients of 25 and 8 W/m²K, the films account for 53% of the total. Every result holds the whole
+balance, in rates [W/m²] for each row:
+
+```
+X_in = X_out + sum(X_stored) + sum(CXcR) + CXcR_film_left + CXcR_film_right + X_residual
+```
+
+- Heat `q` at temperature `T` carries the exergy `q * (1 - T0 / T)`. `X_in` and `X_out` use the
+  boundary temperatures, which are air temperatures when a film is present.
+- A cell stores `C * dx * (dT - T0 * ln(T_end / T_start)) / dt`, with the mean `T0` of the step. If
+  `T0` varies, this need not add up to zero over a closed cycle, because the state from which exergy
+  is counted moves with `T0`.
+- `X_residual` shows how well the terms close, not how accurate each one is. All of them use one
+  temperature and flux per cell and step. Once `dx` and `dt` resolve the temperature changes, the
+  residual falls with their square, down to round-off. A large value means that at least one term is
+  inaccurate, possibly a film rather than `CXcR`. A small value is no proof, because errors can
+  cancel: when a flux reverses within a step, both the consumption and the residual can be zero.
+  Reduce `dx` and `dt` until the terms you use no longer change.
+- In the first step of an unsteady run with `"crank-nicolson"`, `CXcR` starts from a zero heat flux.
+  The other terms use the real one, so the missing consumption appears in `X_residual`.
 
 ### Result Storage
 

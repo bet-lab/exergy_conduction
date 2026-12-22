@@ -441,6 +441,7 @@ class Construction:
             결과에 함께 저장할 시간 간격 [s]과 시간 적분 방법
         """
         T_L, T_R, q_in, q_out = self._surface_temperatures_and_fluxes(T, boundary)
+        boundary_half = midpoint_interpolate(boundary, axis=0)
 
         # The half arrays hold the mean over each time step, shape (tN-1, DN)
         if simulation_type == 'unsteady' and method == "crank-nicolson":
@@ -448,9 +449,7 @@ class Construction:
             T_L[0], T_R[0], q_in[0], q_out[0] = T[0], T[0], 0, 0
             T_L_half, T_R_half, q_in_half, q_out_half = (midpoint_interpolate(arr, axis=0) for arr in (T_L, T_R, q_in, q_out))
         else:
-            T_L_half, T_R_half, q_in_half, q_out_half = self._surface_temperatures_and_fluxes(
-                T_half, midpoint_interpolate(boundary, axis=0)
-            )
+            T_L_half, T_R_half, q_in_half, q_out_half = self._surface_temperatures_and_fluxes(T_half, boundary_half)
         q      = (q_in + q_out)/2
         q_half = (q_in_half + q_out_half)/2
 
@@ -460,7 +459,15 @@ class Construction:
 
         # Update exergy results
         CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
-        
+
+        # 첫 스텝의 시작 열류를 0으로 두는 q_in_half와 달리, 수지에는 모든 스텝에서 실제 평균 열류를 씀
+        K_left, K_right = self._neighbour_conductances()
+        q_left  = K_left[0]*(boundary_half[:,0] - T_half[:,0])
+        q_right = K_right[-1]*(T_half[:,-1] - boundary_half[:,1])
+        # log(T_끝/T_시작)는 온도 변화가 작으면 유효숫자를 잃으므로 log1p를 씀. dt가 longdouble이어도 결과는 float64
+        dT = np.diff(T, axis=0)
+        X_stored = self.dx*self.C*(dT - T0_half*np.log1p(dT/T[:-1]))/float(dt)
+
         # Store all results in dictionary
         self.results[simulation_type] = {
             'T': eliminate_last_row(T),           # Node temperatures [K]
@@ -477,6 +484,7 @@ class Construction:
             'q_in_half': q_in_half,  # Half-time heat flux in [W/m2]
             'q_out_half': q_out_half, # Half-time heat flux out [W/m2]
             'CXcR': CXcR,     # Exergy consumption rate [W/m2]
+            **self._exergy_balance(T0_half[:,0], boundary_half, q_left, q_right, X_stored, CXcR),
             'dt': dt,         # Time step [s]
             'method': method, # Time integration method
             'simulation_type': simulation_type
@@ -491,6 +499,41 @@ class Construction:
         self.q_out = eliminate_last_row(q_out)
         self.CXcR  = CXcR
             
+    def _exergy_balance(self, T0: np.ndarray, boundary: np.ndarray, q_left: np.ndarray, q_right: np.ndarray, X_stored: np.ndarray, CXcR: np.ndarray) -> dict[str, np.ndarray]:
+        """
+        공기층을 포함한 벽체의 엑서지 수지를 계산해 결과 딕셔너리에 넣을 항목으로 반환합니다. 모두 [W/m2]입니다.
+
+        X_in = X_out + X_stored의 합 + CXcR의 합 + CXcR_film_left + CXcR_film_right + X_residual
+
+        X_in과 X_out은 q_in, q_out처럼 왼쪽에서 오른쪽으로 갈 때 양수입니다. 각 항을 따로 계산하므로 X_residual은
+        셀과 스텝의 평균값을 쓰는 데서 생긴 어긋남을 보여줍니다. 격자와 스텝이 온도 변화를 충분히 나누면 dx와 dt의
+        제곱에 비례해 작아집니다. 어느 항이 틀렸는지는 알려주지 않으며, 여러 항의 오차가 상쇄되면 0일 수도 있습니다.
+
+        Parameters:
+        -----------
+        T0 : np.ndarray
+            환경 온도 [K], shape (행 수,)
+        boundary : np.ndarray
+            왼쪽, 오른쪽 경계 온도 [K], shape (행 수, 2)
+        q_left, q_right : np.ndarray
+            왼쪽 경계에서 벽으로, 벽에서 오른쪽 경계로 흐르는 열류 [W/m2], shape (행 수,)
+        X_stored, CXcR : np.ndarray
+            셀마다의 엑서지 저장률과 소비율 [W/m2], shape (행 수, DN)
+        """
+        T_left, T_right = boundary.T
+        # 열용량이 없는 공기층의 소비율 T0*q*(1/T_저온 - 1/T_고온)을, 온도 차 q*R_c로 바꿔 쓴 식
+        film_left  = T0*q_left**2*self.R_c_left/(T_left*(T_left - q_left*self.R_c_left))
+        film_right = T0*q_right**2*self.R_c_right/(T_right*(T_right + q_right*self.R_c_right))
+        X_in, X_out = q_left*(1 - T0/T_left), q_right*(1 - T0/T_right)
+        return {
+            'X_in': X_in,          # Exergy flow through the left boundary [W/m2]
+            'X_out': X_out,        # Exergy flow through the right boundary [W/m2]
+            'X_stored': X_stored,  # Exergy storage rate of each cell [W/m2]
+            'CXcR_film_left': film_left,   # Exergy consumption rate of the left air film [W/m2]
+            'CXcR_film_right': film_right, # Exergy consumption rate of the right air film [W/m2]
+            'X_residual': X_in - X_out - X_stored.sum(axis=1) - CXcR.sum(axis=1) - film_left - film_right, # Imbalance [W/m2]
+        }
+
     def _surface_temperatures_and_fluxes(self, T: np.ndarray, boundary: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
         """
         셀 중심 온도와 경계 온도에서 각 셀의 양쪽 표면 온도와 열류를 계산합니다.
@@ -688,6 +731,8 @@ class Construction:
             'q_intf': q_intf,         # Interface heat flux [W/m2] 
             'q_node': q_node,         # Node heat flux [W/m2]
             'CXcR': CXcR,             # Exergy consumption rate [W/m2]
+            # float32 입력에서도 온도 비를 배정밀도로 계산해야 수지가 맞으므로 T0를 float64로 바꿈
+            **self._exergy_balance(T0.reshape(-1).astype(float), np.column_stack((Left_BC, Right_BC)), q[:,0], q[:,0], np.zeros_like(CXcR), CXcR),
             'R_L_cumsum': R_L_cumsum, # Cumulative left resistances
             'R_cumsum': R_cumsum,     # Cumulative resistances
             'simulation_type': 'pseudo_unsteady'
@@ -786,7 +831,7 @@ class Construction:
             print(f"⚡ Exergy Consumption Rate Analysis:")
             print(f"   • Exergy consumption range per node: {CXcR.min():.6f} ~ {CXcR.max():.6f} W/m²")
             if dt is not None:
-                print(f"   • Total exergy consumption: {CXcR.sum() * dt * cu.J2kJ:.6f} kJ/m²")
+                print(f"   • Total wall exergy consumption: {CXcR.sum() * dt * cu.J2kJ:.6f} kJ/m²")
             print(f"   • Average wall exergy consumption rate: {CXcR.sum(axis=1).mean():.6f} W/m²")
             
             # 노드별 평균 엑서지 소비율
@@ -795,6 +840,17 @@ class Construction:
             print(f"   • Highest exergy consumption node: Node {max_CXcR_node+1} ({node_avg_CXcR[max_CXcR_node]:.6f} W/m²)")
             print()
         
+        # 엑서지 수지
+        film = results['CXcR_film_left'] + results['CXcR_film_right']
+        print(f"⚖️  Exergy Balance (average rates):")
+        print(f"   • Entering through the left boundary: {results['X_in'].mean():.6f} W/m²")
+        print(f"   • Leaving through the right boundary: {results['X_out'].mean():.6f} W/m²")
+        print(f"   • Stored in the wall: {results['X_stored'].sum(axis=1).mean():.6f} W/m²")
+        print(f"   • Consumed in the wall: {results['CXcR'].sum(axis=1).mean():.6f} W/m²")
+        print(f"   • Consumed in the air films: {film.mean():.6f} W/m²")
+        print(f"   • Residual of the grid and time step: {results['X_residual'].mean():.6f} W/m²")
+        print()
+
         # 레이어별 정보
         print(f"🧱 Layer Details:")
         start_idx = 0
