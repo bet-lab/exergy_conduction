@@ -377,7 +377,7 @@ class Construction:
         self._check_method(method)
         if np.ndim(dt) or not 0 < dt < np.inf:
             raise ValueError(f"dt must be a positive number of seconds, not {dt!r}.")
-        T0, Left_BC, Right_BC = (C2K(_to_float_array(arr)) for arr in (T0, Left_BC, Right_BC))
+        T0, Left_BC, Right_BC = (_to_float_array(arr) for arr in (T0, Left_BC, Right_BC))
         if not T0.shape == Left_BC.shape == Right_BC.shape == (T0.size,) or T0.size < 2:
             raise ValueError("T0, Left_BC and Right_BC must be one-dimensional with the same length of at least two.")
         for name, arr in (("T0", T0), ("Left_BC", Left_BC), ("Right_BC", Right_BC)):
@@ -388,7 +388,7 @@ class Construction:
                     f"{name} must hold one period including both ends, so its first and last values must be equal. "
                     f"If the end is missing, append the first value: np.append({name}, {name}[0])."
                 )
-            arr[-1] = arr[0]
+        T0, Left_BC, Right_BC = (C2K(np.append(arr[:-1], arr[0])) for arr in (T0, Left_BC, Right_BC))
 
         if not hasattr(self, 'results'):
             self.results = {}

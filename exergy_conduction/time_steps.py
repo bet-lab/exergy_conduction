@@ -169,16 +169,18 @@ def repeating_state(K: np.ndarray, capacity: np.ndarray, dt: float, u: np.ndarra
     steady = _steady_state(K)
     M = len(u) - 1
     x = rates * float(dt)
-    k = np.arange(1, M//2 + 1)[:, None]  # 주기에 k번 반복되는 사인파
-    half_turn = np.pi * k / M            # 사인파가 한 스텝에 도는 각의 절반
+    half_turn = np.pi * np.arange(1, M//2 + 1)[:, None] / M  # 주기에 k번 반복되는 사인파가 한 스텝에 도는 각의 절반
     if method == "exact":
         z_minus_1 = 2j * np.sin(half_turn) * np.exp(1j * half_turn)
         phi1, _ = _phi_functions(x)
         lag = phi1 * z_minus_1 / (z_minus_1 + x * phi1)
     else:
-        # 부호가 스텝마다 바뀌는 사인파(k = M/2)에서는 cos(half_turn)이 정확히 0이어야 하므로 sin으로 계산함
-        turn, cosine = 2j * np.sin(half_turn), np.sin(np.pi * (M - 2*k) / (2*M))
-        lag = turn / (turn + x * cosine)
+        turn = 2j * np.sin(half_turn)
+        lag = turn / (turn + x * np.cos(half_turn))
+        if M % 2 == 0:
+            # Crank-Nicolson은 스텝 양 끝 입력의 평균만 쓰므로, 스텝마다 부호가 바뀌는 성분은 온도에 영향이 없음
+            sign = np.where(np.arange(M + 1) % 2, -1.0, 1.0)[:, None]
+            u = u - sign * (sign * u)[:-1].mean(axis=0)
 
     spectrum = np.fft.rfft(u[:-1] - u[0], axis=0) @ (to_modes @ steady).T
     spectrum[0] = 0

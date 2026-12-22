@@ -620,6 +620,16 @@ class PeriodicConductionTest(unittest.TestCase):
                     result = self.periodic(sheet, faces, faces, 600, method)
                 np.testing.assert_allclose(result["q_out"][:, 1], 0, atol=1e-3)
 
+    def test_foil_in_the_middle_of_a_symmetric_wall_carries_no_heat(self) -> None:
+        """No heat crosses the centre of 0.4 um copper between equal layers and equal faces."""
+        slab, insulation = Layer(0.2, 0.05, 1.4, 880, 2400), Layer(0.06, 0.03, 0.04, 1030, 30)
+        foil, faces = Layer(4e-7, 2e-7, 400, 385, 8960), np.array([0.0, 40.0, 0.0])
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                wall = Construction([slab, insulation, foil, insulation, slab])
+                result = self.periodic(wall, faces, faces, 600, method)
+                np.testing.assert_allclose(result["q_out"][:, 6], 0, atol=0.01)
+
     def test_two_short_steps_keep_the_steady_mean_of_a_slow_wall(self) -> None:
         """A period of 20 ns on a wall that takes weeks to settle has the flux of its mean temperatures."""
         layers = [Layer(4e-6, 1e-6, 400, 385, 8960), Layer(0.1, 0.01, 0.02, 1400, 30), Layer(2, 0.1, 1.4, 880, 2200)]
@@ -757,6 +767,7 @@ class PeriodicConductionTest(unittest.TestCase):
                 for key in ("T", "T_half", "T0_half", "q_in", "q_in_half"):
                     np.testing.assert_array_equal(result[key], expected[key], err_msg=key)
         np.testing.assert_array_equal(nearly, given)
+        self.periodic(sheet, np.array([0.28, 0.280001]), np.array([20.0, 20.0]), 3600, "exact")
         with self.assertRaisesRegex(ValueError, "Left_BC must hold one period"):
             self.periodic(sheet, closed + np.array([0, 0, 0, 2e-6]), closed, 3600, "exact")
 

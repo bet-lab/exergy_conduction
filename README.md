@@ -542,6 +542,8 @@ List all available simulation results.
 - Layer thickness `L` must be divisible by discretization size `dx`.
 - The library automatically calculates the number of nodes: `DN = L / dx`
 - Each layer can have different `dx` values.
+- Heat flux is a temperature difference times a conductance. In metal cells of about 1 µm or thinner,
+  round-off of 10⁻¹² K in the temperatures can appear as a heat flux of up to about 0.01 W/m².
 
 ### Time Step
 
