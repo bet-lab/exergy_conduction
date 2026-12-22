@@ -918,7 +918,7 @@ class ExergyBalanceTest(unittest.TestCase):
             "CXcR_film_left": T0 * flux * (1 / (cold - flux / 25) - 1 / cold),
             "CXcR_film_right": T0 * flux * (1 / hot - 1 / (hot + flux / 8)),
         }
-        for number, tolerance in ((np.float64, 1e-10), (np.float32, 1e-4)):
+        for number in (np.float64, np.float32):
             for shape in ((3,), (3, 1)):
                 with self.subTest(number=number.__name__, shape=shape):
                     wall.solve_pseudo_unsteady_exergy_conduction(
@@ -926,8 +926,43 @@ class ExergyBalanceTest(unittest.TestCase):
                     )
                     result = wall.results["pseudo_unsteady"]
                     for key, value in expected.items():
-                        np.testing.assert_allclose(result[key], value, rtol=tolerance, err_msg=key)
+                        np.testing.assert_allclose(result[key], value, rtol=1e-10, err_msg=key)
                     np.testing.assert_allclose(result["X_residual"], np.zeros(3), rtol=0, atol=1e-11)
+
+    def test_quasi_steady_input_is_read_like_a_double_precision_array(self) -> None:
+        """Lists, Series and other number types give the float64 results, and a masked value gives NaN."""
+        values = [[10.0, -5.0, 31.0], [0.0, 4.0, 30.0], [20.0, 21.0, 24.0]]
+        wall = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
+        wall.boundary_layer(25.0, 8.0)
+
+        def run(convert) -> dict[str, np.ndarray]:
+            """Return the results for the input in another form."""
+            wall.solve_pseudo_unsteady_exergy_conduction(*map(convert, values))
+            return wall.results["pseudo_unsteady"]
+
+        expected = run(np.array)
+        forms = {
+            "list": list,
+            "Series": lambda row: pd.Series(row, index=[2, 0, 1]),
+            "float32": np.float32,
+            "longdouble": np.longdouble,
+        }
+        for name, convert in forms.items():
+            with self.subTest(form=name):
+                result = run(convert)
+                self.assertEqual(result.keys(), expected.keys())
+                for key, value in expected.items():
+                    self.assertEqual(np.asarray(result[key]).dtype, np.asarray(value).dtype, key)
+                    np.testing.assert_array_equal(result[key], value, err_msg=key)
+
+        for masked in range(3):
+            with self.subTest(masked=("T0", "Left_BC", "Right_BC")[masked]):
+                rows = [np.ma.masked_array(row, [False, i == masked, False]) for i, row in enumerate(values)]
+                wall.solve_pseudo_unsteady_exergy_conduction(*rows)
+                result = wall.results["pseudo_unsteady"]
+                np.testing.assert_array_equal(np.isnan(result["CXcR"]).all(axis=1), [False, True, False])
+                self.assertFalse(np.isnan(result["CXcR"][[0, 2]]).any())
+                self.assertNotIsInstance(result["X_in"], np.ma.MaskedArray)
 
     def test_fixed_surface_temperatures_have_no_film(self) -> None:
         """Without convection coefficients the films consume nothing."""

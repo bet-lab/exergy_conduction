@@ -16,11 +16,13 @@ Changes that affect numerical results, printed values or installation.
   step. For double-precision input the results agree with the former code to within round-off,
   and a 51,840-step run of a 10-cell or 100-cell wall is about 30 times faster. A wall with a
   single cell no longer raises an `IndexError`.
-- Layer properties, air-film coefficients and boundary temperatures of any number type are
-  converted to double precision, so `float32` input no longer makes temperatures drift. A
+- Layer properties, air-film coefficients and temperatures of any number type are converted to
+  double precision by every solver, so `float32` input no longer makes temperatures drift. A
   NumPy zero for a coefficient or a property used as a divisor now raises
   `ZeroDivisionError`, as a Python zero already did. Lists and pandas Series are read in stored
-  order like arrays; the former code looked up the integer labels of a boundary Series.
+  order like arrays; the former unsteady solver looked up the integer labels of a boundary
+  Series. Masked values become `NaN`, which the periodic solver rejects; the pseudo-unsteady
+  solver used to return 0 K where a boundary was masked.
 - `solve_unsteady_exergy_conduction` accepts `method="exact"`, which integrates the discretized
   wall over each step without a time-stepping error. The default stays `"crank-nicolson"`. The
   unsteady results name their method in the new entry `method`, and the printed summary shows
