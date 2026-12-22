@@ -4,7 +4,7 @@ A Python library for simulating one-dimensional heat conduction and exergy condu
 
 ## Overview
 
-The `exergy-conduction` library enables detailed thermal and exergy analysis of multi-layer solid assemblies. It solves transient heat conduction problems using the Tri-Diagonal Matrix Algorithm (TDMA) and calculates exergy consumption rates throughout the material layers.
+The `exergy-conduction` library enables detailed thermal and exergy analysis of multi-layer solid assemblies. It solves transient heat conduction problems with the Crank–Nicolson scheme or with exact time integration, and calculates exergy consumption rates throughout the material layers.
 
 ### Key Concepts
 
@@ -18,7 +18,7 @@ The `exergy-conduction` library enables detailed thermal and exergy analysis of 
 - **Unsteady-State Simulation**: Transient heat conduction analysis with thermal mass effects
 - **Pseudo-Unsteady-State Simulation**: Steady-state analysis at each time step
 - **Flexible Boundary Conditions**: Support for fixed temperature and convection boundary conditions
-- **TDMA Solver**: Efficient tri-diagonal matrix algorithm for solving transient heat conduction
+- **Two Time Integration Methods**: Crank–Nicolson (default), or exact integration that stays free of oscillations at any time step
 - **Comprehensive Results**: Temperature profiles, heat fluxes, and exergy consumption rates
 - **Built-in Unit Conversions**: Temperature conversion utilities and unit constants
 
@@ -70,9 +70,9 @@ mode then prints the full installed versions, verifies dependency compatibility 
 dartwork-mpl Git revision, checks the installed package import, and renders a small heatmap
 with the research plotting style. The TDMA suite reports maximum absolute deviations for 99
 stationary profiles and one transient Crank–Nicolson mode. The exergy suite compares a daily
-cycle with the analytical slab solution, checks the energy balance of 24 random walls, and
-compares steady exergy consumption with entropy generation through a layered wall with air
-films.
+cycle with the analytical slab solution and a step change with the semi-infinite solid, checks
+the energy balance of 24 random walls, and compares steady exergy consumption with entropy
+generation through a layered wall with air films.
 
 - **Locked CI** verifies that `uv.lock` matches the project metadata and installs it with a
   non-editable project build. Pull requests to `main` run Python 3.12 and 3.14. Changes
@@ -328,11 +328,11 @@ Set convection heat transfer coefficients at boundaries.
 
 **Note:** When convection coefficients are set, boundary conditions represent fluid/air node temperatures rather than surface temperatures. This is applicable to any convective heat transfer scenario, not limited to air.
 
-##### `solve_unsteady_exergy_conduction(T0, Left_BC, Right_BC, T_init, dt)`
+##### `solve_unsteady_exergy_conduction(T0, Left_BC, Right_BC, T_init, dt, method="crank-nicolson")`
 
 Solve unsteady-state exergy conduction problem. Element `n` of each input array is the value
-at time `n * dt`. Each step uses the mean of the boundary temperatures at its start and end.
-See [Time Step](#time-step) for choosing `dt`.
+at time `n * dt`, and boundary temperatures vary linearly within a step. See
+[Time Step](#time-step) for choosing `dt` and `method`.
 
 **Parameters:**
 - `T0` (np.ndarray): Environment temperature array [°C], shape `(tN,)`
@@ -340,6 +340,7 @@ See [Time Step](#time-step) for choosing `dt`.
 - `Right_BC` (np.ndarray): Right boundary temperature array [°C], shape `(tN,)`
 - `T_init` (float): Initial temperature [°C]
 - `dt` (float): Time step [s]
+- `method` (str): Time integration method, `"crank-nicolson"` or `"exact"`
 
 **Returns:**
 - None (results stored in `self.results['unsteady']`)
@@ -351,16 +352,21 @@ See [Time Step](#time-step) for choosing `dt`.
 - `q`: Average heat flux [W/m²], shape `(tN-1, DN)`
 - `q_in`: Incoming heat flux [W/m²], shape `(tN-1, DN)`
 - `q_out`: Outgoing heat flux [W/m²], shape `(tN-1, DN)`
-- `T_half`: Half-time node temperatures [K], shape `(tN-1, DN)`
-- `T_L_half`: Half-time left surface temperatures [K], shape `(tN-1, DN)`
-- `T_R_half`: Half-time right surface temperatures [K], shape `(tN-1, DN)`
-- `T0_half`: Half-time environment temperatures [K], shape `(tN-1, 1)`
-- `q_half`: Half-time heat flux [W/m²], shape `(tN-1, DN)`
+- `T_half`: Node temperatures averaged over each step [K], shape `(tN-1, DN)`
+- `T_L_half`: Left surface temperatures averaged over each step [K], shape `(tN-1, DN)`
+- `T_R_half`: Right surface temperatures averaged over each step [K], shape `(tN-1, DN)`
+- `T0_half`: Environment temperatures averaged over each step [K], shape `(tN-1, 1)`
+- `q_half`, `q_in_half`, `q_out_half`: Heat fluxes averaged over each step [W/m²], shape `(tN-1, DN)`
 - `CXcR`: Exergy consumption rate [W/m²], shape `(tN-1, DN)`
 - `dt`: Time step [s]
+- `method`: Time integration method
 - `simulation_type`: 'unsteady'
 
-**Note:** Results arrays have `tN-1` rows because the last time step is eliminated (see `eliminate_last_row` function).
+**Notes:**
+- Results arrays have `tN-1` rows because the last time step is eliminated (see `eliminate_last_row` function).
+- With `"crank-nicolson"`, step averages are the mean of the values at the two ends of the step,
+  and the first row of `q`, `q_in` and `q_out` is zero. With `"exact"`, step averages are true
+  time averages and the first row holds the heat flux at the initial time.
 
 ##### `solve_pseudo_unsteady_exergy_conduction(T0, Left_BC, Right_BC)`
 
@@ -479,17 +485,41 @@ List all available simulation results.
 
 ### Time Step
 
-The unsteady solver uses the Crank–Nicolson scheme with the mean of the old and new boundary
-temperatures. A sudden temperature change combined with a large `dt` makes the solution
-oscillate. The solver raises a `RuntimeWarning` when this pushes a node temperature more than
-1 mK outside the range of the initial and boundary temperatures up to that time, which real
-conduction cannot do. Oscillations inside that range raise no warning.
+**`method="crank-nicolson"`** (default) uses the mean of the old and new boundary temperatures.
+A sudden temperature change combined with a large `dt` makes the solution oscillate. The solver
+raises a `RuntimeWarning` when this pushes a node temperature more than 1 mK outside the range
+of the initial and boundary temperatures up to that time, which real conduction cannot do.
+Oscillations inside that range raise no warning.
 
 Temperatures stay in range when every cell satisfies `dt * (1/R_L + 1/R_R) <= 2 * dx * C`,
 where `R_L` and `R_R` are the resistances to the neighbouring nodes or boundaries. For a
-uniform layer with fixed surface temperatures this is `dt <= 2 * dx**2 / (3 * alpha)`, about
-100 s in Example 1. The condition is sufficient, not necessary: smoothly varying boundaries
+uniform layer of at least two cells with fixed surface temperatures this is
+`dt <= 2 * dx**2 / (3 * alpha)`, about 100 s in Example 1. The condition is sufficient, not necessary: smoothly varying boundaries
 can give accurate results with larger steps.
+
+**`method="exact"`** solves the discretized wall exactly in time for boundary temperatures that
+vary linearly within a step. It never oscillates, and for temperatures and heat `dt` only has to
+resolve the boundary data. Example 1 with ten-minute steps:
+
+```python
+assembly.solve_unsteady_exergy_conduction(
+    T_env[::10], T_left[::10], T_right[::10], T_initial, dt=600, method="exact"
+)
+```
+
+Errors in Example 1 over 24 hours, relative to `method="exact"` with one-second steps:
+
+| `dt` | Method | Largest temperature error | Heat through the left face | Exergy consumption |
+|---|---|---|---|---|
+| 60 s | crank-nicolson | 0.25 K | −0.7% | −0.4% |
+| 600 s | crank-nicolson | 3.6 K | −6.6% | −1.7% |
+| 600 s | exact | below 0.001 K | below 0.001% | −0.3% |
+| 3600 s | exact | below 0.001 K | below 0.001% | −1.1% |
+
+With both methods, the exergy consumption of a step uses the average heat flux, temperature and
+environment temperature of that step. The estimate can be too high or too low when conditions
+change within a step, and can vanish when the flux reverses. Reduce `dt` until the exergy
+consumption no longer changes. Neither method removes the error of a coarse grid (`dx`).
 
 ### Result Storage
 

@@ -1,12 +1,14 @@
 """Check conduction and exergy results of the installed solver against independent physics."""
 
 from contextlib import redirect_stdout
+from decimal import Decimal, localcontext
 from io import StringIO
+import math
 import re
 import unittest
 import warnings
 
-from exergy_conduction import Construction, Layer
+from exergy_conduction import Construction, Layer, time_steps
 import numpy as np
 import pandas as pd
 
@@ -22,10 +24,11 @@ def solve(
     initial: float,
     dt: float,
     environment: float = 10.0,
+    method: str = "crank-nicolson",
 ) -> dict:
     """Run the unsteady solver with a constant environment temperature and return its results."""
     wall.solve_unsteady_exergy_conduction(
-        np.full(len(left), environment), left, right, initial, dt
+        np.full(len(left), environment), left, right, initial, dt, method=method
     )
     return wall.results["unsteady"]
 
@@ -95,10 +98,11 @@ class UnsteadyConductionTest(unittest.TestCase):
     def test_every_step_conserves_energy_in_every_cell(self) -> None:
         """Heat stored over a step equals the net reported heat flux, for seeded random walls.
 
-        The first step is excluded because the solver reports zero flux at the initial time.
+        The first Crank-Nicolson step is excluded because that method reports zero flux at the
+        initial time.
         """
         rng = np.random.default_rng(20261222)
-        worst = 0.0
+        worst = dict.fromkeys(("crank-nicolson", "exact"), 0.0)
         for case in range(24):
             layers = [
                 Layer(
@@ -115,17 +119,30 @@ class UnsteadyConductionTest(unittest.TestCase):
             wall.boundary_layer(*films)
             dt = float(rng.choice([30, 600, 3600]))
             left, right = 15 + rng.normal(0, 2, (2, 40)).cumsum(axis=1)
-            with self.subTest(case=case, cells=wall.DN, films=films, dt=dt):
-                with warnings.catch_warnings():
-                    warnings.simplefilter("ignore", RuntimeWarning)
-                    result = solve(wall, left, right, 15.0, dt)
-                stored = wall.C * wall.dx * np.diff(result["T"], axis=0)
-                net = dt * (result["q_in_half"] - result["q_out_half"])[:-1]
-                scale = np.abs(dt * result["q_in_half"]).max()
-                error = np.abs(stored - net)[1:].max() / scale
-                worst = max(worst, error)
-                self.assertLess(error, 1e-9)
-        print(f"Energy balance: 24 walls, worst relative residual {worst:.2e}", flush=True)
+            for method, first in (("crank-nicolson", 1), ("exact", 0)):
+                with self.subTest(case=case, cells=wall.DN, films=films, dt=dt, method=method):
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", RuntimeWarning)
+                        result = solve(wall, left, right, 15.0, dt, method=method)
+                    stored = wall.C * wall.dx * np.diff(result["T"], axis=0)
+                    net = dt * (result["q_in_half"] - result["q_out_half"])[:-1]
+                    scale = np.abs(dt * result["q_in_half"]).max()
+                    error = np.abs(stored - net)[first:].max() / scale
+                    worst[method] = max(worst[method], error)
+                    self.assertLess(error, 1e-9)
+        print(f"Energy balance: 24 walls, worst relative residuals {worst}", flush=True)
+
+    def test_a_longer_run_starts_with_the_shorter_one(self) -> None:
+        """Every row, the last one included, only depends on the boundary up to its own step."""
+        left, right = 15 + np.random.default_rng(21).normal(0, 3, (2, 30)).cumsum(axis=1)
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                longer = solve(layered_wall(), left, right, 12.0, 600, method=method)
+                shorter = solve(layered_wall(), left[:-5], right[:-5], 12.0, 600, method=method)
+                for key, value in shorter.items():
+                    if isinstance(value, np.ndarray):
+                        self.assertEqual(len(value), 24)
+                        np.testing.assert_allclose(value, longer[key][:24], rtol=0, atol=1e-9, err_msg=key)
 
     def test_solver_repeats_the_public_tdma_step(self) -> None:
         """Every row equals one TDMA call on the row before it with the mean boundary temperatures."""
@@ -277,11 +294,14 @@ class UnsteadyConductionTest(unittest.TestCase):
                     wall = Construction([Layer(*np.array(properties, dtype=dtype))])
                     wall.boundary_layer(film, film)
                     constant = np.full(3001, 20.0)
-                    with warnings.catch_warnings():
-                        warnings.simplefilter("error")
-                        result = solve(wall, constant, constant, dtype(20), dtype(60))
-                    np.testing.assert_allclose(result["T"] - KELVIN, 20, rtol=0, atol=1e-9)
-                    np.testing.assert_allclose(result["q_in"], 0, atol=1e-6)
+                    for method in ("crank-nicolson", "exact"):
+                        with warnings.catch_warnings():
+                            warnings.simplefilter("error")
+                            result = solve(
+                                wall, constant, constant, dtype(20), dtype(60), method=method
+                            )
+                        np.testing.assert_allclose(result["T"] - KELVIN, 20, rtol=0, atol=1e-9)
+                        np.testing.assert_allclose(result["q_in"], 0, atol=1e-6)
 
     def test_number_types_keep_the_flux_through_a_thin_sheet(self) -> None:
         """A 20 um aluminium sheet between equal air films carries its analytical flux and exergy.
@@ -293,24 +313,25 @@ class UnsteadyConductionTest(unittest.TestCase):
         flux = -40 / (2 / 3 + 2e-5 / 200)
         exergy = KELVIN * flux**2 * (2e-5 / 200) / (20 + KELVIN) ** 2
 
-        def sheet_result(values: list, number: type) -> dict:
+        def sheet_result(values: list, number: type, method: str) -> dict:
             """Solve three steps between 0 and 40 degC air with every input of one number type."""
             wall = Construction([Layer(*values)])
             wall.boundary_layer(number(3), number(3))
             left, right = np.zeros(4, dtype=number), np.full(4, 40, dtype=number)
-            return solve(wall, left, right, number(20), number(60), number(0))
+            return solve(wall, left, right, number(20), number(60), number(0), method)
 
         for dtype in (np.float32, np.float64, np.longdouble):
-            with self.subTest(dtype=dtype.__name__):
-                values = np.array([2e-5, 2e-5, 200, 900, 2700], dtype=dtype)
-                result = sheet_result(list(values), dtype)
-                np.testing.assert_allclose(result["q_in"][1:], flux, rtol=1e-6)
-                np.testing.assert_allclose(result["CXcR"][1:], exergy, rtol=1e-6)
-                expected = sheet_result([float(value) for value in values], float)
-                for key, value in result.items():
-                    if isinstance(value, np.ndarray):
-                        np.testing.assert_array_equal(value, expected[key])
-                        self.assertIs(value.dtype.type, np.float64)
+            values = np.array([2e-5, 2e-5, 200, 900, 2700], dtype=dtype)
+            for method in ("crank-nicolson", "exact"):
+                with self.subTest(dtype=dtype.__name__, method=method):
+                    result = sheet_result(list(values), dtype, method)
+                    np.testing.assert_allclose(result["q_in"][1:], flux, rtol=1e-6)
+                    np.testing.assert_allclose(result["CXcR"][1:], exergy, rtol=1e-6)
+                    expected = sheet_result([float(value) for value in values], float, method)
+                    for key, value in result.items():
+                        if isinstance(value, np.ndarray):
+                            np.testing.assert_array_equal(value, expected[key])
+                            self.assertIs(value.dtype.type, np.float64)
 
     def test_missing_input_stays_missing(self) -> None:
         """NaN and masked boundary values give NaN from their first step on and no step warning.
@@ -322,13 +343,207 @@ class UnsteadyConductionTest(unittest.TestCase):
         for missing in (np.where(values < 0, np.nan, values), np.ma.masked_less(values, 0)):
             wall = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
             constant = np.full(25, 5.0)
-            with self.subTest(type=type(missing).__name__), warnings.catch_warnings():
-                warnings.simplefilter("error")
-                result = solve(wall, missing, constant, 12.5, 3600)
-                np.testing.assert_array_equal(np.isnan(result["T"]).any(axis=1), np.arange(24) >= 12)
-                wall.solve_unsteady_exergy_conduction(missing, constant, constant, 5.0, 3600)
-                steps = np.isnan(wall.CXcR).all(axis=1)
-                np.testing.assert_array_equal(np.flatnonzero(steps), [11, 12])
+            for method in ("crank-nicolson", "exact"):
+                with self.subTest(type=type(missing).__name__, method=method), warnings.catch_warnings():
+                    warnings.simplefilter("error")
+                    rows = np.isnan(solve(wall, missing, constant, 12.5, 3600, method=method)["T"])
+                    np.testing.assert_array_equal(rows.any(axis=1), np.arange(24) >= 12)
+                    wall.solve_unsteady_exergy_conduction(missing, constant, constant, 5.0, 3600, method)
+                    steps = np.isnan(wall.CXcR).all(axis=1)
+                    np.testing.assert_array_equal(np.flatnonzero(steps), [11, 12])
+
+
+class ExactTimeIntegrationTest(unittest.TestCase):
+    """Check `method="exact"` against closed-form solutions and against itself with other steps."""
+
+    def test_one_cell_follows_a_jump_and_a_ramp_exactly(self) -> None:
+        """End and mean temperatures match the solution of one capacity behind two resistances.
+
+        The boundaries jump to 0 degC and then warm by 6 K per hour, with steps from far below to
+        far above the 50 s time constant.
+        """
+        time_constant, rate = 0.01 * 2e6 / (2 * 1.0 / 0.005), 6 / 3600
+
+        def antiderivative(t: np.ndarray) -> np.ndarray:
+            """Integrate the cell temperature [degC s] from 0 to t."""
+            decay = time_constant * (1 - np.exp(-t / time_constant))
+            return (10 + rate * time_constant) * decay + rate * (t**2 / 2 - time_constant * t)
+
+        for dt in (0.01, 1.0, 60.0, 600.0, 86400.0):
+            with self.subTest(dt=dt):
+                time = np.arange(6) * dt
+                wall = Construction([Layer(0.01, 0.01, 1.0, 1000, 2000)])
+                result = solve(wall, rate * time, rate * time, 10.0, dt, method="exact")
+                lag = time_constant * (1 - np.exp(-time / time_constant))
+                expected = 10 * np.exp(-time / time_constant) + rate * (time - lag)
+                atol = 1e-9
+                np.testing.assert_allclose(
+                    result["T"][:, 0] - KELVIN, expected[:-1], rtol=0, atol=atol
+                )
+                if dt >= 1:  # smaller steps lose digits in the closed-form difference below
+                    mean = np.diff(antiderivative(time)) / dt
+                    np.testing.assert_allclose(
+                        result["T_half"][:, 0] - KELVIN, mean, rtol=0, atol=atol
+                    )
+
+    def test_step_coefficients_keep_full_precision_at_any_step_length(self) -> None:
+        """One cell between equal resistances matches 60-digit arithmetic for any step length."""
+        for x in (1e-9, 1e-6, 1e-3, 0.099, 0.101, 1.0, 30.0, 1000.0, 1e9):
+            with self.subTest(x=x), localcontext(prec=60):
+                decay = (-Decimal(x)).exp()
+                phi1 = (1 - decay) / Decimal(x)
+                phi2 = (1 - phi1) / Decimal(x)
+                half = Decimal(1) / 2
+                expected = [decay, phi1 - decay, 1 - phi1, phi1, half - phi1 + phi2, half - phi2]
+                end, mean = time_steps.exact(np.full(2, 0.5), np.ones(1), x)
+                actual = [matrix.sum() for m in (end, mean) for matrix in (m.P, m.S0, m.S1)]
+                np.testing.assert_allclose(actual, [float(v) for v in expected], rtol=0, atol=1e-15)
+
+    def test_step_change_matches_the_semi_infinite_solid(self) -> None:
+        """Ten-minute steps follow the error-function solution that Crank-Nicolson overshoots."""
+        conductivity, capacity, density, dt = 1.4, 880, 2400, 600
+        diffusivity = conductivity / (capacity * density)
+        hours, dx = 6, 0.005
+        points = hours * 3600 // dt + 1
+        wall = Construction([Layer(1.0, dx, conductivity, capacity, density)])
+        surface, inside = np.full(points, 20.0), np.full(points, 5.0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            result = solve(wall, surface, inside, 5.0, dt, method="exact")
+        temperature = result["T"] - KELVIN
+        self.assertGreaterEqual(temperature.min(), 5 - 1e-9)
+        self.assertLessEqual(temperature.max(), 20 + 1e-9)
+
+        time = np.arange(points - 1) * dt
+        position = (np.arange(wall.DN) + 0.5) * dx
+        for n in (6, 12, 35):
+            scale = 2 * math.sqrt(diffusivity * time[n])
+            expected = 5 + 15 * np.array([math.erfc(x / scale) for x in position])
+            self.assertLess(np.abs(temperature[n] - expected).max(), 0.02)
+        absorbed = result["q_in_half"][:, 0].cumsum()[-1] * dt
+        expected = 2 * conductivity * 15 * math.sqrt(hours * 3600 / (math.pi * diffusivity))
+        self.assertLess(abs(absorbed / expected - 1), 0.002)
+
+        with self.assertWarnsRegex(RuntimeWarning, "dt=600 s"):
+            solve(wall, surface, inside, 5.0, dt)
+
+    def test_results_do_not_depend_on_the_time_step(self) -> None:
+        """Piecewise linear boundaries give the same temperatures and heat with 1 s and 1 h steps."""
+        corners = 12 + np.random.default_rng(3).normal(0, 8, (2, 7))
+        coarse_time = np.arange(7) * 3600
+        coarse = solve(layered_wall(), *corners, 15.0, 3600, method="exact")
+        for dt in (1, 100):
+            with self.subTest(dt=dt):
+                time = np.arange(6 * 3600 // dt + 1) * dt
+                sides = [np.interp(time, coarse_time, corner) for corner in corners]
+                fine = solve(layered_wall(), *sides, 15.0, dt, method="exact")
+                steps = 3600 // dt
+                np.testing.assert_allclose(fine["T"][::steps], coarse["T"], rtol=0, atol=1e-8)
+                for key in ("T_half", "q_in_half", "q_out_half"):
+                    mean = fine[key].reshape(6, steps, -1).mean(axis=1)
+                    np.testing.assert_allclose(mean, coarse[key], rtol=0, atol=1e-6)
+
+    def test_layers_with_extreme_contrast_reach_the_steady_state(self) -> None:
+        """Copper sheet, insulation and concrete settle on the temperatures of their resistances."""
+        layers = [
+            Layer(0.002, 0.001, 400, 385, 8900),
+            Layer(0.10, 0.01, 0.02, 1400, 30),
+            Layer(0.20, 0.01, 1.4, 880, 2200),
+        ]
+        wall = Construction(layers)
+        wall.boundary_layer(8.0, 25.0)
+        resistance = 1 / 8 + 0.002 / 400 + 0.10 / 0.02 + 0.20 / 1.4 + 1 / 25
+        flux = 20 / resistance
+        before_node = 1 / 8 + np.cumsum(wall.R) - wall.R / 2
+        for dt, points in ((60, 40000), (1e7, 4)):
+            with self.subTest(dt=dt):
+                ones = np.ones(points)
+                result = solve(wall, 20 * ones, 0 * ones, 5.0, dt, method="exact")
+                np.testing.assert_allclose(
+                    result["T"][-1] - KELVIN, 20 - flux * before_node, rtol=0, atol=1e-6
+                )
+                np.testing.assert_allclose(result["q_half"][-1], flux, rtol=1e-6)
+
+    def test_metal_foil_at_a_fixed_surface_takes_up_its_heat(self) -> None:
+        """In the first second, 0.4 um of copper warms by 20 K while insulation draws 8 W/m2.
+
+        The copper settles within a microsecond, but the heat it stores still has to pass its faces.
+        """
+        copper, insulation = Layer(4e-7, 2e-7, 400, 385, 8900), Layer(0.1, 0.1, 0.02, 1400, 30)
+        wall = Construction([copper, insulation, Layer(2.0, 2.0, 1.4, 880, 2200)])
+        ones = np.ones(3)
+        result = solve(wall, 20 * ones, 0 * ones, 0.0, 1, method="exact")
+        cell_heat, drawn = 2e-7 * 385 * 8900 * 20, 20 / (0.05 / 0.02)
+        np.testing.assert_allclose(
+            result["q_in_half"][0, :3], [2 * cell_heat + drawn, cell_heat + drawn, drawn], rtol=0, atol=2e-3
+        )
+        stored = wall.dx * wall.C * np.diff(result["T"], axis=0)
+        np.testing.assert_allclose((result["q_in_half"] - result["q_out_half"])[0], stored[0], rtol=0, atol=2e-3)
+
+    def test_metal_foil_between_insulation_keeps_equilibrium_and_the_steady_flux(self) -> None:
+        """Copper cells of 0.2 um, over 10**16 times faster than the wall, do not disturb the rest.
+
+        The wall stays at 20 degC between 20 degC air, carries the flux of its resistances after one
+        very long step, and follows a random boundary like a wall whose foil is a single cell.
+        """
+        def wall(foil_cell: float) -> Construction:
+            """Return the wall with a 20 um foil in cells of the given size [m]."""
+            insulation = Layer(0.10, 0.01, 0.02, 1400, 30)
+            foil, concrete = Layer(2e-5, foil_cell, 400, 385, 8900), Layer(2.0, 0.1, 1.4, 880, 2200)
+            result = Construction([insulation, foil, insulation, concrete])
+            result.boundary_layer(8.0, 25.0)
+            return result
+
+        fine, ones = wall(2e-7), np.ones(25)
+        still = solve(fine, 20 * ones, 20 * ones, 20.0, 3600, method="exact")
+        for key in ("T", "T_half"):
+            np.testing.assert_allclose(still[key] - KELVIN, 20, rtol=0, atol=1e-10)
+        np.testing.assert_allclose(still["q_half"], 0, atol=1e-3)
+
+        flux = 20 / (1 / 8 + 0.20 / 0.02 + 2e-5 / 400 + 2.0 / 1.4 + 1 / 25)
+        steady = solve(fine, 20 * ones[:3], 0 * ones[:3], 5.0, 1e10, method="exact")
+        np.testing.assert_allclose(steady["q_half"][-1], flux, rtol=0, atol=1e-3)
+
+        sides = 12 + np.random.default_rng(8).normal(0, 6, (2, 50))
+        split = solve(fine, *sides, 15.0, 3600, method="exact")["T"]
+        whole = solve(wall(2e-5), *sides, 15.0, 3600, method="exact")["T"]
+        outside = np.r_[0:10, 110:140]
+        np.testing.assert_allclose(split[:, outside], np.delete(whole, 10, axis=1), rtol=0, atol=1e-6)
+
+    def test_first_row_holds_the_flux_of_the_initial_jump(self) -> None:
+        """The first row follows from the initial temperature and the first boundary temperature."""
+        left, right = np.full(3, 20.0), np.full(3, 10.0)
+        exact = solve(layered_wall(), left, right, 5.0, 60, method="exact")
+        into_left, out_right = 15 / (1 / 25 + 0.005 / 0.7), -5 / (1 / 8 + 0.005 / 1.4)
+        self.assertAlmostEqual(exact["q_in"][0, 0], into_left, places=6)
+        self.assertAlmostEqual(exact["T_L"][0, 0] - KELVIN, 20 - into_left / 25, places=9)
+        self.assertAlmostEqual(exact["q_out"][0, -1], out_right, places=6)
+        self.assertAlmostEqual(exact["T_R"][0, -1] - KELVIN, 10 + out_right / 8, places=9)
+
+    def test_mean_surface_temperatures_follow_from_the_mean_fluxes(self) -> None:
+        """Step averages obey the same half-cell and air-film resistances as instantaneous values."""
+        wall = layered_wall()
+        left, right = 15 + np.random.default_rng(11).normal(0, 3, (2, 50)).cumsum(axis=1)
+        result = solve(wall, left, right, 12.0, 600, method="exact")
+        into, out = result["q_in_half"] * wall.R / 2, result["q_out_half"] * wall.R / 2
+        close = {"rtol": 0, "atol": 1e-9}
+        np.testing.assert_allclose(result["T_L_half"] - result["T_half"], into, **close)
+        np.testing.assert_allclose(result["T_half"] - result["T_R_half"], out, **close)
+        air = (left[:-1] + left[1:]) / 2 + KELVIN
+        np.testing.assert_allclose(air - result["T_L_half"][:, 0], result["q_in_half"][:, 0] / 25, **close)
+
+    def test_method_names(self) -> None:
+        """Crank-Nicolson stays the default, results name their method, and other names fail."""
+        wall, boundary = layered_wall(), np.linspace(0, 10, 5)
+        named = solve(wall, boundary, boundary, 5.0, 60)["T"]
+        wall.solve_unsteady_exergy_conduction(boundary, boundary, boundary, 5.0, 60)
+        self.assertEqual(wall.results["unsteady"]["method"], "crank-nicolson")
+        np.testing.assert_array_equal(wall.results["unsteady"]["T"], named)
+        exact = solve(wall, boundary, boundary, 5.0, 60, method="exact")
+        self.assertEqual(exact["method"], "exact")
+        self.assertGreater(np.abs(exact["T"] - named).max(), 1e-3)
+        with self.assertRaisesRegex(ValueError, "Crank"):
+            solve(wall, boundary, boundary, 5.0, 60, method="Crank")
 
 
 class ExergyTest(unittest.TestCase):
@@ -348,8 +563,9 @@ class ExergyTest(unittest.TestCase):
 
         wall = layered_wall()
         ones = np.ones(2000)
-        unsteady = solve(wall, left * ones, right * ones, 10.0, 600, environment)
-        np.testing.assert_allclose(unsteady["CXcR"][-1].sum(), expected, rtol=1e-4)
+        for method in ("crank-nicolson", "exact"):
+            unsteady = solve(wall, left * ones, right * ones, 10.0, 600, environment, method)
+            np.testing.assert_allclose(unsteady["CXcR"][-1].sum(), expected, rtol=1e-4)
 
         wall.solve_pseudo_unsteady_exergy_conduction(
             np.array([environment, environment + 10]), np.full(2, left), np.full(2, right)
@@ -380,12 +596,32 @@ class SummaryTest(unittest.TestCase):
             text = self.summary(wall, "unsteady")
             self.assertIn(f"Time interval: {dt} seconds", text)
             self.assertIn("Total simulation time: 24.0 hours", text)
+            self.assertIn("Time integration: crank-nicolson", text)
             match = re.search(r"Total exergy consumption: ([\d.]+) kJ/m²", text)
             self.assertIsNotNone(match, text)
             totals[dt] = float(match[1])
             integral = wall.results["unsteady"]["CXcR"].sum() * dt / 1000
             self.assertAlmostEqual(totals[dt], integral, places=5)
         self.assertAlmostEqual(totals[600] / totals[60], 1, delta=0.01)
+
+    def test_summary_names_the_method_and_averages_the_flux_over_time(self) -> None:
+        """Flux and exergy of one long exact step follow from time averages, not initial values."""
+        wall = Construction([Layer(0.01, 0.01, 1.0, 1000, 2000)])
+        wall.boundary_layer(20.0, 5.0)
+        solve(wall, np.zeros(2), np.full(2, 30.0), 20.0, 3600, method="exact")
+        left, right = 1 / (1 / 20 + 0.005), 1 / (1 / 5 + 0.005)
+        steady, time_constant = 30 * right / (left + right), 0.01 * 2e6 / (left + right)
+        mean = steady + (20 - steady) * time_constant / 3600 * (1 - np.exp(-3600 / time_constant))
+        flux = (left * (0 - mean) + right * (mean - 30)) / 2
+        text = self.summary(wall, "unsteady")
+        self.assertIn(f"Heat flux range: {flux:.2f} ~ {flux:.2f} W/m²", text)
+        self.assertIn(f"Average heat flux: {flux:.2f} W/m²", text)
+        self.assertIn(f"Maximum heat flux magnitude: {abs(flux):.2f} W/m²", text)
+        self.assertIn("Time integration: exact", text)
+        exergy = 0.01 * (10 + KELVIN) * (flux / (mean + KELVIN)) ** 2
+        self.assertAlmostEqual(wall.results["unsteady"]["CXcR"].item(), exergy, places=12)
+        solve(wall, np.zeros(2), np.full(2, 30.0), 20.0, 60)
+        self.assertIn("Time integration: crank-nicolson", self.summary(wall, "unsteady"))
 
     def test_summary_describes_the_requested_simulation(self) -> None:
         """A pseudo-unsteady run has no time step, so it reports a rate and no time integral."""
