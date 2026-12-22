@@ -98,15 +98,20 @@ def main() -> None:
             run(
                 "uv", "pip", "install", "--python", python, "--refresh",
                 "--resolution", "highest", "--prerelease", "disallow",
-                "--no-sources-package", DARTWORK, ".", f"{DARTWORK} @ git+{GIT_URL}@{GIT_REV}",
+                "--no-sources-package", DARTWORK, "--group", "figures", ".",
+                f"{DARTWORK} @ git+{GIT_URL}@{GIT_REV}",
             )
         else:
             run("uv", "lock", "--check", "--python", python)
+            # The solver must install and work without the figure and notebook packages.
             # uv reuses a cached build while pyproject.toml is unchanged, even if the solver changed.
             run(
-                "uv", "sync", "--locked", "--no-editable",
+                "uv", "sync", "--locked", "--no-editable", "--no-default-groups",
                 "--refresh-package", "exergy-conduction", "--python", python,
             )
+            run("uv", "pip", "check", "--python", python)
+            run(python, "-IB", ROOT / "tests/test_exergy.py", cwd=Path(work))
+            run("uv", "sync", "--locked", "--no-editable", "--python", python)
         run("uv", "pip", "list", "--format", "freeze", "--python", python)
         check_installed_git_source(python, env)
         run("uv", "pip", "check", "--python", python)
