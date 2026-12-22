@@ -624,11 +624,11 @@ class PeriodicConductionTest(unittest.TestCase):
         """No heat crosses the centre of 0.4 um copper between equal layers and equal faces."""
         slab, insulation = Layer(0.2, 0.05, 1.4, 880, 2400), Layer(0.06, 0.03, 0.04, 1030, 30)
         foil, faces = Layer(4e-7, 2e-7, 400, 385, 8960), np.array([0.0, 40.0, 0.0])
-        for method in ("crank-nicolson", "exact"):
+        for method, atol in (("crank-nicolson", 1e-3), ("exact", 0.01)):
             with self.subTest(method=method):
                 wall = Construction([slab, insulation, foil, insulation, slab])
                 result = self.periodic(wall, faces, faces, 600, method)
-                np.testing.assert_allclose(result["q_out"][:, 6], 0, atol=0.01)
+                np.testing.assert_allclose(result["q_out"][:, 6], 0, atol=atol)
 
     def test_two_short_steps_keep_the_steady_mean_of_a_slow_wall(self) -> None:
         """A period of 20 ns on a wall that takes weeks to settle has the flux of its mean temperatures."""
