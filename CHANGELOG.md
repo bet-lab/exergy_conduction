@@ -28,6 +28,11 @@ Changes that affect numerical results, printed values or installation.
 - The new `solve_periodic_exergy_conduction` returns the repeating state for boundary
   temperatures of one period, without an initial temperature or warm-up periods. Its results are
   stored under `periodic` with the entries of the unsteady results.
+- `paper/PU_vs_FU_homogeneous` has a new script, `Run.1 kCErrorRefined.py`, that recalculates the
+  Run.1 error map on a grid of 0.1 to 1 mm. The 1 cm cells of the original scripts are too coarse
+  for low conductivity: they understate the error by 5.1 percentage points at k = 0.01 W/mK and
+  C = 10 MJ/m³K, 0.56 for rubber and 0.03 for concrete. The new result is in
+  `data/kCError_refined_alpha.csv`. The existing data files and figures are unchanged.
 - `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
   range set by the initial and boundary temperatures.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
