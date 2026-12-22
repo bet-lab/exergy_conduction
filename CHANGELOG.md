@@ -25,6 +25,9 @@ Changes that affect numerical results, printed values or installation.
   wall over each step without a time-stepping error. The default stays `"crank-nicolson"`. The
   unsteady results name their method in the new entry `method`, and the printed summary shows
   it.
+- The new `solve_periodic_exergy_conduction` returns the repeating state for boundary
+  temperatures of one period, without an initial temperature or warm-up periods. Its results are
+  stored under `periodic` with the entries of the unsteady results.
 - `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
   range set by the initial and boundary temperatures.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It

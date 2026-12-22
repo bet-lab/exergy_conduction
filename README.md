@@ -10,12 +10,15 @@ The `exergy-conduction` library enables detailed thermal and exergy analysis of 
 
 - **Unsteady-State Exergy Conduction**: Solves transient heat conduction equations considering thermal mass effects, providing time-dependent temperature and exergy consumption profiles.
 
+- **Periodic Exergy Conduction**: Solves the same equations for boundary temperatures that repeat forever, such as a design day, without an initial temperature or warm-up days.
+
 - **Pseudo-Unsteady-State Exergy Conduction**: Assumes steady-state conditions at each time step, calculating exergy consumption based on instantaneous temperature gradients without considering thermal mass.
 
 ## Features
 
 - **Multi-Layer Material Modeling**: Define complex multi-layer assemblies with multiple material layers
 - **Unsteady-State Simulation**: Transient heat conduction analysis with thermal mass effects
+- **Periodic Simulation**: Repeating state of a daily or yearly cycle in one call
 - **Pseudo-Unsteady-State Simulation**: Steady-state analysis at each time step
 - **Flexible Boundary Conditions**: Support for fixed temperature and convection boundary conditions
 - **Two Time Integration Methods**: Crank–Nicolson (default), or exact integration that stays free of oscillations at any time step
@@ -70,9 +73,9 @@ mode then prints the full installed versions, verifies dependency compatibility 
 dartwork-mpl Git revision, checks the installed package import, and renders a small heatmap
 with the research plotting style. The TDMA suite reports maximum absolute deviations for 99
 stationary profiles and one transient Crank–Nicolson mode. The exergy suite compares a daily
-cycle with the analytical slab solution and a step change with the semi-infinite solid, checks
-the energy balance of 24 random walls, and compares steady exergy consumption with entropy
-generation through a layered wall with air films.
+cycle with the analytical slab solution, a step change with the semi-infinite solid and the
+periodic solution with a long unsteady run. It also checks the energy balance of random walls and
+compares steady exergy consumption with entropy generation through a layered wall with air films.
 
 - **Locked CI** verifies that `uv.lock` matches the project metadata and installs it with a
   non-editable project build. Pull requests to `main` run Python 3.12 and 3.14. Changes
@@ -229,6 +232,38 @@ print(f"Average heat flux: {heat_flux.mean():.2f} W/m²")
 print(f"Average exergy consumption rate: {exergy_consumption.sum(axis=1).mean():.6f} W/m²")
 ```
 
+### Example 4: Periodic Simulation
+
+Results for a repeating day should not depend on the initial temperature. The unsteady solver
+needs enough warm-up days for that; the periodic solver returns the repeating day directly.
+
+```python
+import numpy as np
+from exergy_conduction.main import Layer, Construction
+
+insulation = Layer(L=0.10, dx=0.01, k=0.04, c=1030, rho=30)
+concrete = Layer(L=0.20, dx=0.01, k=1.4, c=880, rho=2400)
+assembly = Construction(layers=[insulation, concrete])
+assembly.boundary_layer(h_c_left=25.0, h_c_right=8.0)
+
+# One day including both ends, so the first and last values are equal
+dt = 600
+time = np.arange(24 * 3600 // dt + 1) * dt
+T_outdoor = 2 + 6 * np.sin(2 * np.pi * time / 86400)
+T_indoor = np.full(len(time), 20.0)
+
+assembly.solve_periodic_exergy_conduction(
+    T0=T_outdoor,
+    Left_BC=T_outdoor,
+    Right_BC=T_indoor,
+    dt=dt
+)
+
+results = assembly.results['periodic']
+print(f"Exergy consumption: {results['CXcR'].sum() * dt / 1000:.2f} kJ/m² per day")
+assembly.print_simulation_summary('periodic')
+```
+
 ## API Reference
 
 ### Helper Functions
@@ -368,6 +403,27 @@ at time `n * dt`, and boundary temperatures vary linearly within a step. See
   and the first row of `q`, `q_in` and `q_out` is zero. With `"exact"`, step averages are true
   time averages and the first row holds the heat flux at the initial time.
 
+##### `solve_periodic_exergy_conduction(T0, Left_BC, Right_BC, dt, method="crank-nicolson")`
+
+Solve the state that `solve_unsteady_exergy_conduction` approaches when one period of boundary
+temperatures repeats forever. The initial temperature follows from the condition that the wall
+returns to it after one period, so the cost is that of marching two periods.
+
+**Parameters:**
+- `T0`, `Left_BC`, `Right_BC` (np.ndarray): Environment and boundary temperatures [°C] of one
+  period, shape `(tN,)`. They include both ends of the period, so the first and last values must
+  be equal. If the end is missing, append the first value: `np.append(T0, T0[0])`.
+- `dt` (float): Time step [s]
+- `method` (str): Time integration method, as for the unsteady solver
+
+**Returns:**
+- None (results stored in `self.results['periodic']`)
+
+**Results Dictionary:** the entries and shapes of the unsteady results. The `tN-1` rows cover one
+period. The first row of `q`, `q_in` and `q_out` holds the heat flux at that time for both methods.
+
+**Raises:** `ValueError` if the arrays differ in length or do not end at their first value.
+
 ##### `solve_pseudo_unsteady_exergy_conduction(T0, Left_BC, Right_BC)`
 
 Solve pseudo-unsteady-state exergy conduction problem.
@@ -399,16 +455,16 @@ Solve pseudo-unsteady-state exergy conduction problem.
 Print comprehensive simulation summary.
 
 **Parameters:**
-- `simulation_type` (str): Type of simulation ('unsteady' or 'pseudo_unsteady')
+- `simulation_type` (str): Type of simulation ('unsteady', 'periodic' or 'pseudo_unsteady')
 
 **Output includes:**
 - Construction information (layers, thickness, nodes, thermal resistance)
-- Simulation information (time steps, and time interval and duration for unsteady results)
+- Simulation information (time steps, and time interval and duration for unsteady and periodic results)
 - Boundary condition information
 - Temperature analysis (ranges, variations)
 - Heat flux analysis
-- Exergy consumption analysis: average rate over the whole wall [W/m²] and, for unsteady
-  results, the total over the simulated time [kJ/m²]
+- Exergy consumption analysis: average rate over the whole wall [W/m²] and, for unsteady and
+  periodic results, the total over the simulated time or period [kJ/m²]
 - Layer details
 
 ##### `get_results(simulation_type='unsteady')`
@@ -416,7 +472,7 @@ Print comprehensive simulation summary.
 Get results dictionary for specified simulation type.
 
 **Parameters:**
-- `simulation_type` (str): Type of simulation ('unsteady' or 'pseudo_unsteady')
+- `simulation_type` (str): Type of simulation ('unsteady', 'periodic' or 'pseudo_unsteady')
 
 **Returns:**
 - Dictionary containing simulation results, or `None` if not available
@@ -471,9 +527,11 @@ List all available simulation results.
    - Surface temperatures are calculated considering convection resistance.
    - The relationship: `T_surface = f(T_fluid, T_node, R_convection, R_material)`
 
-### Unsteady vs Pseudo-Unsteady Methods
+### Unsteady, Periodic and Pseudo-Unsteady Methods
 
 - **Unsteady-State**: Considers thermal mass effects. Temperature changes propagate through the material over time. Requires initial temperature and time step. More computationally intensive but physically accurate for transient analysis.
+
+- **Periodic**: The unsteady solution after so many repetitions of the same period that the initial temperature no longer matters. Physically as accurate as the unsteady method. Requires boundary temperatures that end where they started.
 
 - **Pseudo-Unsteady-State**: Assumes steady-state at each time step. No thermal mass effects. Faster computation but less accurate for rapid temperature changes. Suitable for quasi-steady conditions.
 
@@ -488,8 +546,9 @@ List all available simulation results.
 **`method="crank-nicolson"`** (default) uses the mean of the old and new boundary temperatures.
 A sudden temperature change combined with a large `dt` makes the solution oscillate. The solver
 raises a `RuntimeWarning` when this pushes a node temperature more than 1 mK outside the range
-of the initial and boundary temperatures up to that time, which real conduction cannot do.
-Oscillations inside that range raise no warning.
+of the initial and boundary temperatures up to that time, which real conduction cannot do. The
+periodic solver compares with the boundary temperatures of the whole period. Oscillations inside
+the range raise no warning.
 
 Temperatures stay in range when every cell satisfies `dt * (1/R_L + 1/R_R) <= 2 * dx * C`,
 where `R_L` and `R_R` are the resistances to the neighbouring nodes or boundaries. For a
