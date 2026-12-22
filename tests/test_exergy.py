@@ -179,6 +179,16 @@ class UnsteadyConductionTest(unittest.TestCase):
                 actual = layered_wall().TDMA(start, dtype(273.15), dtype(303.15), dtype(60))
                 self.assertIs(actual.dtype.type, np.float64)
 
+    def test_tdma_accepts_one_temperature_per_cell(self) -> None:
+        """A single column is read as the cell temperatures; any other count fails."""
+        wall, start = layered_wall(), np.linspace(280, 300, 27)
+        expected = wall.TDMA(start, 273.15, 303.15, 60)
+        self.assertEqual(expected.shape, (27,))
+        np.testing.assert_array_equal(wall.TDMA(start[:, None], 273.15, 303.15, 60), expected)
+        for wrong in (293.15, start[:-1], np.tile(start, (27, 1))):
+            with self.subTest(shape=np.shape(wrong)), self.assertRaises(ValueError):
+                wall.TDMA(wrong, 273.15, 303.15, 60)
+
     def test_each_run_uses_the_current_wall_and_time_step(self) -> None:
         """Changing the air films, a resistance or dt between runs gives the result of a new wall."""
 
@@ -267,7 +277,7 @@ class UnsteadyConductionTest(unittest.TestCase):
             wall = Construction([Layer(*values)])
             wall.boundary_layer(number(3), number(3))
             left, right = np.zeros(4, dtype=number), np.full(4, 40, dtype=number)
-            return solve(wall, left, right, number(20), number(60), 0.0)
+            return solve(wall, left, right, number(20), number(60), number(0))
 
         for dtype in (np.float32, np.float64, np.longdouble):
             with self.subTest(dtype=dtype.__name__):
@@ -281,16 +291,23 @@ class UnsteadyConductionTest(unittest.TestCase):
                         np.testing.assert_array_equal(value, expected[key])
                         self.assertIs(value.dtype.type, np.float64)
 
-    def test_missing_input_does_not_blame_the_time_step(self) -> None:
-        """NaN boundary temperatures raise no step warning."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("error")
-            missing = np.full(25, 20.0)
-            missing[12] = np.nan
-            solve(
-                Construction([Layer(0.2, 0.01, 1.4, 880, 2400)]),
-                missing, np.full(25, 5.0), 12.5, 3600,
-            )
+    def test_missing_input_stays_missing(self) -> None:
+        """NaN and masked boundary values give NaN from their first step on and no step warning.
+
+        A missing environment temperature only affects the exergy consumption of its two steps.
+        """
+        values = np.full(25, 20.0)
+        values[12] = -999
+        for missing in (np.where(values < 0, np.nan, values), np.ma.masked_less(values, 0)):
+            wall = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
+            constant = np.full(25, 5.0)
+            with self.subTest(type=type(missing).__name__), warnings.catch_warnings():
+                warnings.simplefilter("error")
+                result = solve(wall, missing, constant, 12.5, 3600)
+                np.testing.assert_array_equal(np.isnan(result["T"]).any(axis=1), np.arange(24) >= 12)
+                wall.solve_unsteady_exergy_conduction(missing, constant, constant, 5.0, 3600)
+                steps = np.isnan(wall.CXcR).all(axis=1)
+                np.testing.assert_array_equal(np.flatnonzero(steps), [11, 12])
 
 
 class ExergyTest(unittest.TestCase):

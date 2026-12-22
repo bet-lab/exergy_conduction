@@ -20,6 +20,13 @@ def K2C(temp_K: float) -> float:
     return temp_K - 273.15
 
 ## 1.3 Array and DataFrame Conversion Functions
+def to_float_array(values) -> np.ndarray:
+    """
+    숫자, 리스트, 배열, pandas Series를 저장된 순서 그대로 float64 배열로 바꿉니다.
+    마스크 배열에서 가려진 값은 NaN이 됩니다.
+    """
+    return np.ma.asarray(values, dtype=float).filled(np.nan)
+
 def arr2df(arr: np.ndarray) -> pd.DataFrame:
     return pd.DataFrame(arr)
 
@@ -230,7 +237,8 @@ class Construction:
         """
         
         P, S = self._crank_nicolson_matrices(dt)
-        return P @ np.asarray(T, dtype=float) + S @ np.array([Left_BC, Right_BC], dtype=float)
+        T = to_float_array(T).reshape(self.DN)
+        return P @ T + S @ to_float_array([Left_BC, Right_BC])
 
     def _neighbour_conductances(self) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -318,10 +326,10 @@ class Construction:
         self.results['unsteady'] = {}
 
         # unit conversion
-        Left_BC  = C2K(np.asarray(Left_BC, dtype=float))
-        Right_BC = C2K(np.asarray(Right_BC, dtype=float))
-        T0       = C2K(np.asarray(T0, dtype=float))
-        T_init   = C2K(np.asarray(T_init, dtype=float))
+        Left_BC  = C2K(to_float_array(Left_BC))
+        Right_BC = C2K(to_float_array(Right_BC))
+        T0       = C2K(to_float_array(T0))
+        T_init   = C2K(to_float_array(T_init))
         
         # Check if Left_BC and Right_BC have the same length
         if len(Left_BC) != len(Right_BC):
