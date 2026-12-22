@@ -262,19 +262,20 @@ class UnsteadyConductionTest(unittest.TestCase):
         flux = -40 / (2 / 3 + 2e-5 / 200)
         exergy = KELVIN * flux**2 * (2e-5 / 200) / (20 + KELVIN) ** 2
 
-        def sheet_result(values: list, film: float, dt: float) -> dict:
-            """Solve three steps with 0 degC air on the left and 40 degC air on the right."""
+        def sheet_result(values: list, number: type) -> dict:
+            """Solve three steps between 0 and 40 degC air with every input of one number type."""
             wall = Construction([Layer(*values)])
-            wall.boundary_layer(film, film)
-            return solve(wall, np.zeros(4), np.full(4, 40.0), 20.0, dt, 0.0)
+            wall.boundary_layer(number(3), number(3))
+            left, right = np.zeros(4, dtype=number), np.full(4, 40, dtype=number)
+            return solve(wall, left, right, number(20), number(60), 0.0)
 
         for dtype in (np.float32, np.float64, np.longdouble):
             with self.subTest(dtype=dtype.__name__):
                 values = np.array([2e-5, 2e-5, 200, 900, 2700], dtype=dtype)
-                result = sheet_result(list(values), dtype(3), dtype(60))
+                result = sheet_result(list(values), dtype)
                 np.testing.assert_allclose(result["q_in"][1:], flux, rtol=1e-6)
                 np.testing.assert_allclose(result["CXcR"][1:], exergy, rtol=1e-6)
-                expected = sheet_result([float(value) for value in values], 3.0, 60.0)
+                expected = sheet_result([float(value) for value in values], float)
                 for key, value in result.items():
                     if isinstance(value, np.ndarray):
                         np.testing.assert_array_equal(value, expected[key])
