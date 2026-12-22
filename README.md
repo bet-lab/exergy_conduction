@@ -516,10 +516,10 @@ Errors in Example 1 over 24 hours, relative to `method="exact"` with one-second 
 | 600 s | exact | below 0.001 K | below 0.001% | −0.3% |
 | 3600 s | exact | below 0.001 K | below 0.001% | −1.1% |
 
-With both methods, the exergy consumption of a step uses the average heat flux and temperature of
-that step. It is too low when the flux changes within the step, and can vanish when the flux
-reverses. Reduce `dt` until the exergy consumption no longer changes. Neither method removes the
-error of a coarse grid (`dx`).
+With both methods, the exergy consumption of a step uses the average heat flux, temperature and
+environment temperature of that step. The estimate can be too high or too low when conditions
+change within a step, and can vanish when the flux reverses. Reduce `dt` until the exergy
+consumption no longer changes. Neither method removes the error of a coarse grid (`dx`).
 
 ### Result Storage
 
