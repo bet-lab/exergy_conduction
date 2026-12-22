@@ -74,7 +74,7 @@ class InstalledPackageTest(unittest.TestCase):
     """Exercise the wheel import and the public plotting API used by the figures."""
 
     def test_solver_import_comes_from_installed_distribution(self) -> None:
-        """Reject either checkout copy shadowing the installed package and solver."""
+        """Reject the checkout copy shadowing the installed package and solver."""
         package = distribution("exergy-conduction")
         installed_files = {file.as_posix() for file in package.files or ()}
         for path, filename in (
