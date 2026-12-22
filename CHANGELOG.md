@@ -38,10 +38,10 @@ Changes that affect numerical results, printed values or installation.
   `data/kCError_refined_alpha.csv`. The existing data files and figures are unchanged.
 - `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
   range set by the initial and boundary temperatures.
-- `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
-  previously added up rates, so the value depended on the number of steps. It also reports the
-  time interval, the duration and the average rate over the whole wall. The heat flux range,
-  average and maximum of an unsteady run now describe the averages over the time steps instead of
-  the values at the step starts.
+- `print_simulation_summary` reports the total exergy consumption of the wall, without the air films,
+  as a time integral in kJ/m². It previously added up rates, so the value depended on the number of
+  steps. It also reports the time interval, the duration and the average rate over the whole wall.
+  The heat flux range, average and maximum of an unsteady run now describe the averages over the
+  time steps instead of the values at the step starts.
 - Installing the package brings in NumPy, pandas and tqdm only. The figure and notebook
   packages moved to the `figures` dependency group, which `uv sync` still installs by default.

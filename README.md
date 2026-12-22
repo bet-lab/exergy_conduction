@@ -601,9 +601,9 @@ consumption no longer changes. Neither method removes the error of a coarse grid
 ### Exergy Balance
 
 `CXcR` covers the cells of the wall. Heat also passes the air films set by `boundary_layer`, and
-these consume exergy too: in a 20 cm concrete wall between 0 °C and 20 °C air with coefficients of
-25 and 8 W/m²K, the films account for 53% of the total. Every result holds the whole balance, in
-rates [W/m²] for each row:
+these consume exergy too: in a 20 cm concrete wall (`k=1.4`) between 0 °C and 20 °C air with
+coefficients of 25 and 8 W/m²K, the films account for 53% of the total. Every result holds the whole
+balance, in rates [W/m²] for each row:
 
 ```
 X_in = X_out + sum(X_stored) + sum(CXcR) + CXcR_film_left + CXcR_film_right + X_residual
@@ -611,10 +611,15 @@ X_in = X_out + sum(X_stored) + sum(CXcR) + CXcR_film_left + CXcR_film_right + X_
 
 - Heat `q` at temperature `T` carries the exergy `q * (1 - T0 / T)`. `X_in` and `X_out` use the
   boundary temperatures, which are air temperatures when a film is present.
-- A cell stores `C * dx * (dT - T0 * ln(T_end / T_start)) / dt`. If `T0` varies, this does not add
-  up to zero over a closed cycle, because the state from which exergy is counted moves with `T0`.
-- `X_residual` comes from using one temperature and flux per cell and step. For smooth temperatures
-  it falls with the square of `dx` and `dt`. A large value means that `CXcR` is not yet accurate.
+- A cell stores `C * dx * (dT - T0 * ln(T_end / T_start)) / dt`, with the mean `T0` of the step. If
+  `T0` varies, this need not add up to zero over a closed cycle, because the state from which exergy
+  is counted moves with `T0`.
+- `X_residual` shows how well the terms close, not how accurate each one is. All of them use one
+  temperature and flux per cell and step. Once `dx` and `dt` resolve the temperature changes, the
+  residual falls with their square, down to round-off. A large value means that at least one term is
+  inaccurate, possibly a film rather than `CXcR`. A small value is no proof, because errors can
+  cancel: when a flux reverses within a step, both the consumption and the residual can be zero.
+  Reduce `dx` and `dt` until the terms you use no longer change.
 - In the first step of an unsteady run with `"crank-nicolson"`, `CXcR` starts from a zero heat flux.
   The other terms use the real one, so the missing consumption appears in `X_residual`.
 

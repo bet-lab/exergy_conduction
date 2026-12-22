@@ -460,11 +460,13 @@ class Construction:
         # Update exergy results
         CXcR = (1/self.K)*(T0_half*(q_half/T_half)**2) # Exergy consumption rate [W/m2]
 
-        # 첫 행의 열류가 0인 q_in_half와 달리, 수지에는 모든 스텝에서 실제 평균 열류를 씀
+        # 첫 스텝의 시작 열류를 0으로 두는 q_in_half와 달리, 수지에는 모든 스텝에서 실제 평균 열류를 씀
         K_left, K_right = self._neighbour_conductances()
         q_left  = K_left[0]*(boundary_half[:,0] - T_half[:,0])
         q_right = K_right[-1]*(T_half[:,-1] - boundary_half[:,1])
-        X_stored = self.dx*self.C*(np.diff(T, axis=0) - T0_half*np.log(T[1:]/T[:-1]))/dt
+        # log(T_끝/T_시작)는 온도 변화가 작으면 유효숫자를 잃으므로 log1p를 씀
+        dT = np.diff(T, axis=0)
+        X_stored = self.dx*self.C*(dT - T0_half*np.log1p(dT/T[:-1]))/dt
 
         # Store all results in dictionary
         self.results[simulation_type] = {
@@ -504,7 +506,8 @@ class Construction:
         X_in = X_out + X_stored의 합 + CXcR의 합 + CXcR_film_left + CXcR_film_right + X_residual
 
         X_in과 X_out은 q_in, q_out처럼 왼쪽에서 오른쪽으로 갈 때 양수입니다. 각 항을 따로 계산하므로 X_residual은
-        셀과 스텝의 평균값을 쓰는 데서 생긴 오차를 보여줍니다. 온도가 매끄럽게 변하면 dx와 dt의 제곱에 비례해 작아집니다.
+        셀과 스텝의 평균값을 쓰는 데서 생긴 어긋남을 보여줍니다. 격자와 스텝이 온도 변화를 충분히 나누면 dx와 dt의
+        제곱에 비례해 작아집니다. 어느 항이 틀렸는지는 알려주지 않으며, 여러 항의 오차가 상쇄되면 0일 수도 있습니다.
 
         Parameters:
         -----------
@@ -728,7 +731,8 @@ class Construction:
             'q_intf': q_intf,         # Interface heat flux [W/m2] 
             'q_node': q_node,         # Node heat flux [W/m2]
             'CXcR': CXcR,             # Exergy consumption rate [W/m2]
-            **self._exergy_balance(T0, np.column_stack((Left_BC, Right_BC)), q[:,0], q[:,0], np.zeros_like(CXcR), CXcR),
+            # float32 입력에서도 온도 비를 배정밀도로 계산해야 수지가 맞으므로 T0를 float64로 바꿈
+            **self._exergy_balance(T0.reshape(-1).astype(float), np.column_stack((Left_BC, Right_BC)), q[:,0], q[:,0], np.zeros_like(CXcR), CXcR),
             'R_L_cumsum': R_L_cumsum, # Cumulative left resistances
             'R_cumsum': R_cumsum,     # Cumulative resistances
             'simulation_type': 'pseudo_unsteady'
@@ -827,7 +831,7 @@ class Construction:
             print(f"⚡ Exergy Consumption Rate Analysis:")
             print(f"   • Exergy consumption range per node: {CXcR.min():.6f} ~ {CXcR.max():.6f} W/m²")
             if dt is not None:
-                print(f"   • Total exergy consumption: {CXcR.sum() * dt * cu.J2kJ:.6f} kJ/m²")
+                print(f"   • Total wall exergy consumption: {CXcR.sum() * dt * cu.J2kJ:.6f} kJ/m²")
             print(f"   • Average wall exergy consumption rate: {CXcR.sum(axis=1).mean():.6f} W/m²")
             
             # 노드별 평균 엑서지 소비율

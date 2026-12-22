@@ -905,6 +905,30 @@ class ExergyBalanceTest(unittest.TestCase):
                 film = result["CXcR_film_left"] + result["CXcR_film_right"]
                 self.assertAlmostEqual((film / (film + result["CXcR"].sum(axis=1)))[0], 0.527, places=3)
 
+    def test_every_row_of_a_quasi_steady_run_uses_its_own_environment(self) -> None:
+        """Column-shaped and single-precision input gives the flows and films found by hand."""
+        environment, left, right = np.array([[10.0, -5.0, 31.0], [0.0, 4.0, 30.0], [20.0, 21.0, 24.0]])
+        wall = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
+        wall.boundary_layer(25.0, 8.0)
+        flux = (left - right) / (1 / 25 + 0.2 / 1.4 + 1 / 8)
+        T0, cold, hot = environment + KELVIN, left + KELVIN, right + KELVIN
+        expected = {
+            "X_in": flux * (1 - T0 / cold),
+            "X_out": flux * (1 - T0 / hot),
+            "CXcR_film_left": T0 * flux * (1 / (cold - flux / 25) - 1 / cold),
+            "CXcR_film_right": T0 * flux * (1 / hot - 1 / (hot + flux / 8)),
+        }
+        for number, tolerance in ((np.float64, 1e-10), (np.float32, 1e-4)):
+            for shape in ((3,), (3, 1)):
+                with self.subTest(number=number.__name__, shape=shape):
+                    wall.solve_pseudo_unsteady_exergy_conduction(
+                        environment.astype(number).reshape(shape), left.astype(number), right.astype(number)
+                    )
+                    result = wall.results["pseudo_unsteady"]
+                    for key, value in expected.items():
+                        np.testing.assert_allclose(result[key], value, rtol=tolerance, err_msg=key)
+                    np.testing.assert_allclose(result["X_residual"], np.zeros(3), rtol=0, atol=1e-11)
+
     def test_fixed_surface_temperatures_have_no_film(self) -> None:
         """Without convection coefficients the films consume nothing."""
         wall = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
@@ -940,6 +964,19 @@ class ExergyBalanceTest(unittest.TestCase):
         )
         stored = result["X_stored"][:-1].sum(axis=0) * 300
         np.testing.assert_allclose(stored, content[-1] - content[0], rtol=1e-8)
+
+    def test_storage_keeps_its_precision_in_very_short_steps(self) -> None:
+        """A temperature change of a microkelvin stores the exergy of a 40-digit calculation."""
+        wall = Construction([Layer(0.2, 0.2, 1.4, 880, 2400)])
+        wall.boundary_layer(25.0, 8.0)
+        result = solve(wall, np.zeros(3), np.full(3, 20.0), 10.0, 0.01, method="exact")
+        with localcontext() as context:
+            context.prec = 40
+            start, end = (Decimal(float(value)) for value in result["T"][:, 0])
+            exergy = end - start - Decimal(10 + KELVIN) * (end / start).ln()
+            expected = float(exergy * Decimal(0.2 * 880 * 2400 / 0.01))
+        self.assertGreater(expected, 0)
+        np.testing.assert_allclose(result["X_stored"][0, 0], expected, rtol=1e-4)
 
     def test_first_default_step_shows_its_missing_consumption(self) -> None:
         """A wall already in steady state has steady flows, but CXcR starts from half the flux."""
@@ -978,7 +1015,7 @@ class SummaryTest(unittest.TestCase):
             self.assertIn(f"Time interval: {dt} seconds", text)
             self.assertIn("Total simulation time: 24.0 hours", text)
             self.assertIn("Time integration: crank-nicolson", text)
-            match = re.search(r"Total exergy consumption: ([\d.]+) kJ/m²", text)
+            match = re.search(r"Total wall exergy consumption: ([\d.]+) kJ/m²", text)
             self.assertIsNotNone(match, text)
             totals[dt] = float(match[1])
             integral = wall.results["unsteady"]["CXcR"].sum() * dt / 1000
@@ -1030,7 +1067,7 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("Repeating period: 24.0 hours", text)
         self.assertIn("Time integration: exact", text)
         total = wall.results["periodic"]["CXcR"].sum() * 3.6
-        self.assertIn(f"Total exergy consumption: {total:.6f} kJ/m²", text)
+        self.assertIn(f"Total wall exergy consumption: {total:.6f} kJ/m²", text)
 
     def test_summary_describes_the_requested_simulation(self) -> None:
         """A pseudo-unsteady run has no time step, so it reports a rate and no time integral."""
@@ -1042,7 +1079,7 @@ class SummaryTest(unittest.TestCase):
         self.assertIn("Time steps: 24", self.summary(wall, "unsteady"))
         text = self.summary(wall, "pseudo_unsteady")
         self.assertIn("Time steps: 3", text)
-        self.assertNotIn("Total exergy consumption", text)
+        self.assertNotIn("kJ/m²", text)
         self.assertNotIn("Time interval", text)
         rate = wall.results["pseudo_unsteady"]["CXcR"][0].sum()
         self.assertIn(f"Average wall exergy consumption rate: {rate:.6f} W/m²", text)
