@@ -20,8 +20,9 @@ Changes that affect numerical results, printed values or installation.
   double precision by every solver, so `float32` input no longer makes temperatures drift. A
   NumPy zero for a coefficient or a property used as a divisor now raises
   `ZeroDivisionError`, as a Python zero already did. Lists and pandas Series are read in stored
-  order like arrays; the former code looked up the integer labels of a boundary Series. Masked
-  values become `NaN`; the pseudo-unsteady solver used to return 0 K where a boundary was masked.
+  order like arrays; the former unsteady solver looked up the integer labels of a boundary
+  Series. Masked values become `NaN`, which the periodic solver rejects; the pseudo-unsteady
+  solver used to return 0 K where a boundary was masked.
 - `solve_unsteady_exergy_conduction` accepts `method="exact"`, which integrates the discretized
   wall over each step without a time-stepping error. The default stays `"crank-nicolson"`. The
   unsteady results name their method in the new entry `method`, and the printed summary shows
