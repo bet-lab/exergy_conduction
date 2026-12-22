@@ -12,8 +12,17 @@ Changes that affect numerical results, printed values or installation.
   sampled cases of the PU–FU comparison (`paper/PU_vs_FU_homogeneous`, `dt=10`), the
   percentage error metric changes by at most 0.05 percentage points. The data files in this
   repository predate this change.
-- The same method raises a `RuntimeWarning` when temperatures leave the range set by the
-  initial and boundary temperatures.
+- The same method computes the matrices of a time step once per simulation instead of once per
+  step. For double-precision input the results agree with the former code to within round-off,
+  and a 51,840-step run of a 10-cell or 100-cell wall is about 30 times faster. A wall with a
+  single cell no longer raises an `IndexError`.
+- Layer properties, air-film coefficients and boundary temperatures of any number type are
+  converted to double precision, so `float32` input no longer makes temperatures drift. A
+  NumPy zero for a coefficient or a property used as a divisor now raises
+  `ZeroDivisionError`, as a Python zero already did. Lists and pandas Series are read in stored
+  order like arrays; the former code looked up the integer labels of a boundary Series.
+- `solve_unsteady_exergy_conduction` raises a `RuntimeWarning` when temperatures leave the
+  range set by the initial and boundary temperatures.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
   previously added up rates, so the value depended on the number of steps. It also reports the
   time interval, the duration and the average rate over the whole wall.

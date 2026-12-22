@@ -20,6 +20,13 @@ def K2C(temp_K: float) -> float:
     return temp_K - 273.15
 
 ## 1.3 Array and DataFrame Conversion Functions
+def _to_float_array(values) -> np.ndarray:
+    """
+    숫자, 리스트, 배열, pandas Series를 저장된 순서 그대로 float64 배열로 바꿉니다.
+    마스크 배열에서 가려진 값은 NaN이 됩니다.
+    """
+    return np.ma.asarray(values, dtype=float).filled(np.nan)
+
 def arr2df(arr: np.ndarray) -> pd.DataFrame:
     return pd.DataFrame(arr)
 
@@ -108,6 +115,8 @@ class Layer:
     rho: float # Density [kg/m3]
 
     def __post_init__(self):
+        # float32 등의 물성도 배정밀도로 계산한다. 낮은 정밀도로는 셀 사이의 작은 온도차와 열류를 구할 수 없다.
+        self.L, self.dx, self.k, self.c, self.rho = map(float, (self.L, self.dx, self.k, self.c, self.rho))
         N = self.L / self.dx
         if not np.isclose(N, round(N)):
             raise ValueError(f"L ({self.L}) must be divisible by dx ({self.dx}).")
@@ -190,8 +199,8 @@ class Construction:
         h_c_right : float, optional
             오른쪽 경계의 대류 열전달 계수 (W/m2K). None일 경우 무한대로 설정되어, 공기 노드의 온도변화가 맞닿은 표면온도와 동일하게 설정됨
         """
-        self.h_c_left = h_c_left if h_c_left is not None else np.inf
-        self.h_c_right = h_c_right if h_c_right is not None else np.inf
+        self.h_c_left = float(h_c_left) if h_c_left is not None else np.inf
+        self.h_c_right = float(h_c_right) if h_c_right is not None else np.inf
         
         # 대류 열전달 계수가 None일 때 열저항을 무한대로 설정 (단열 조건)
         self.R_c_left = 1 / self.h_c_left
@@ -227,30 +236,50 @@ class Construction:
             다음 시간 단계의 온도 배열
         """
         
-        N = self.DN
-        dx = self.dx
-        C = self.C
-        
+        P, S = self._crank_nicolson_matrices(dt)
+        T = _to_float_array(T).reshape(self.DN)
+        return P @ T + S @ _to_float_array([Left_BC, Right_BC]).reshape(2)
+
+    def _neighbour_conductances(self) -> tuple[np.ndarray, np.ndarray]:
+        """
+        각 셀 중심에서 왼쪽, 오른쪽 이웃 노드까지의 열전달률 [W/m2K]을 반환합니다.
+        양 끝 셀의 이웃은 경계 온도이며, boundary_layer로 지정한 대류 열저항을 포함합니다.
+        """
         R_L_eff = self.R_L.copy(); R_L_eff[0] += self.R_c_left
         R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
+        return 1/R_L_eff, 1/R_R_eff
 
-        a_list = -dt * (1/R_L_eff)
-        b_list = 2 * dx * C + dt * (1/R_L_eff + 1/R_R_eff)
-        c_list = -dt * (1/R_R_eff)
+    def _crank_nicolson_matrices(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
+        """
+        Crank-Nicolson 한 스텝을 T_new = P @ T + S @ [왼쪽, 오른쪽 경계 평균 온도]로 쓰는 행렬을 계산합니다.
 
-        A = np.zeros((N, N))
-        np.fill_diagonal(A[1:], a_list[1:])
-        np.fill_diagonal(A, b_list)
-        np.fill_diagonal(A[:, 1:], c_list[:-1])
-        A_inv = np.linalg.inv(A)
+        P, S는 물성, 대류 열전달 계수, dt가 같은 동안만 유효하므로 저장하지 않고 해석할 때마다 새로 계산합니다.
 
-        B = np.zeros((N, 1))
-        B[0,0]    = 2 * dt * (1/R_L_eff[0]) * Left_BC + (2 * dx[0] * C[0] - dt * (1/R_L_eff[0]) - dt * self.K_R[0]) * T[0] + dt * self.K_R[0] * T[1]
-        B[1:-1,0] = dt * self.K_L[1:-1] * T[:-2] + (2 * dx[1:-1] * C[1:-1] - dt * self.K_L[1:-1] - dt * self.K_R[1:-1]) * T[1:-1] + dt * self.K_R[1:-1] * T[2:]
-        B[-1,0]   = dt * self.K_L[-1] * T[-2] + (2 * dx[-1] * C[-1] - dt * self.K_L[-1] - dt * (1/R_R_eff[-1])) * T[-1] + 2 * dt * (1/R_R_eff[-1]) * Right_BC
+        Parameters:
+        -----------
+        dt : float
+            시간 간격 [s]
 
-        T_new = np.dot(A_inv, B).flatten() # Flatten the result to 1D array
-        return T_new
+        Returns:
+        --------
+        tuple[np.ndarray, np.ndarray]
+            P, shape (DN, DN)와 S, shape (DN, 2)
+        """
+        K_left, K_right = self._neighbour_conductances()
+        N = self.DN
+
+        # 열전달률 행렬 G와 경계 온도의 계수 g: dx*C*dT/dt = -G @ T + g @ [Left_BC, Right_BC]
+        G = np.zeros((N, N))
+        np.fill_diagonal(G, K_left + K_right)
+        np.fill_diagonal(G[1:], -K_left[1:])
+        np.fill_diagonal(G[:, 1:], -K_right[:-1])
+        g = np.zeros((N, 2))
+        g[0,0], g[-1,1] = K_left[0], K_right[-1]
+
+        dt = float(dt)
+        storage = np.diag(2 * self.dx * self.C)
+        PS = np.linalg.solve(storage + dt * G, np.hstack((storage - dt * G, 2 * dt * g)))
+        return PS[:, :N], PS[:, N:]
 
     def solve_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, T_init: float, dt: float):
         """
@@ -295,12 +324,12 @@ class Construction:
         
         # Create unsteady results container
         self.results['unsteady'] = {}
-        
+
         # unit conversion
-        Left_BC  = C2K(Left_BC)
-        Right_BC = C2K(Right_BC)
-        T0       = C2K(T0)
-        T_init   = C2K(T_init)
+        Left_BC  = C2K(_to_float_array(Left_BC))
+        Right_BC = C2K(_to_float_array(Right_BC))
+        T0       = C2K(_to_float_array(T0))
+        T_init   = C2K(_to_float_array(T_init))
         
         # Check if Left_BC and Right_BC have the same length
         if len(Left_BC) != len(Right_BC):
@@ -309,79 +338,68 @@ class Construction:
         tN = len(Left_BC) # Number of time steps
         self.tN = tN  # Store for later use
 
-        # Initialize temperature arrays
+        # Update center node temperatures with the mean boundary temperatures of each step.
+        # The wall and dt stay the same during one simulation, so the matrices are computed once.
+        P, S = self._crank_nicolson_matrices(dt)
+        boundary_mean = midpoint_interpolate(np.column_stack((Left_BC, Right_BC)), axis=0) # (tN-1, 2)
+        boundary_input = boundary_mean @ S.T # (tN-1, DN)
         T = np.full((tN, self.DN), T_init)
-        T_L = np.full((tN, self.DN), T_init) 
+        for n in tqdm(range(tN-1)):
+            T[n+1,:] = P @ T[n,:] + boundary_input[n,:]
+
+        # The first row of the surface temperatures is the initial temperature, and that of the heat fluxes is zero.
+        T_L = np.full((tN, self.DN), T_init)
         T_R = np.full((tN, self.DN), T_init)
-        T[0,:], T_L[0,:], T_R[0,:] = T_init, T_init, T_init
-        
-        # Initialize heat flux arrays
         q_in = np.zeros((tN, self.DN))
         q_out = np.zeros((tN, self.DN))
-        q = np.zeros((tN, self.DN))
-        q_in[0,:], q_out[0,:], q[0,:] = 0, 0, 0 
-        
-        # Time-stepping loop
-        for n in tqdm(range(tN-1)): 
-            
-            # Update center node temperature using TDMA with the mean boundary temperatures of this step
-            Left_BC_mean  = (Left_BC[n] + Left_BC[n+1]) / 2
-            Right_BC_mean = (Right_BC[n] + Right_BC[n+1]) / 2
-            T[n+1,:] = self.TDMA(T[n,:], Left_BC_mean, Right_BC_mean, dt)
 
-            # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
-            ''' 
-            경계층 조건이 있는 경우
-            - Left_BC와 Right_BC는 각각 좌측, 우측 공기 노드 온도가 되고
-            - '공기 노드와 맞닿은 표면 노드 사이의 열류 = 공기 노드와 맞닿은 첫번째 셀의 중심 노드의 열류'의 관계에 의해 방정식이 정의됨
-            
-            경계층 조건이 없는 경우
-            - Left_BC와 Right_BC는 Construction의 좌측, 우측 표면온도가됨
-            - 따라서 (1 - R_c_left/(R_c_left + self.R_L[0])), (1 - R_c_right/(R_c_right + self.R_R[-1]))는 각각 1이되기 때문에
-            - 각 방정식은 T_L[n+1,0] = (Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0]는 0, T_R[n+1,-1] = (Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1]는 0이 되어 T_L[n+1,0] = Left_BC, T_R[n+1,-1] = Right_BC.
-            '''
-            T_L[n+1,0]  = (1 - self.R_c_left/(self.R_c_left + self.R_L[0])) * (Left_BC[n+1] - T[n+1,0]) + T[n+1,0] # Left surface temperature of construction
-            T_R[n+1,-1] = (1 - self.R_c_right/(self.R_c_right + self.R_R[-1])) * (Right_BC[n+1] - T[n+1,-1]) + T[n+1,-1] # Right surface temperature of construction
-            # T_L[n+1,0]  = (T[n+1,0] + (self.R_L[0]/self.R_c_left) * Left_BC[n+1]) / (1 + self.R_L[0]/self.R_c_left) # Left surface temperature of construction
-            # T_R[n+1,-1] = (Right_BC[n+1] + (self.R_c_right/self.R_R[-1]) * T[n+1,-1]) / (1 + self.R_c_right/self.R_R[-1]) # Right surface temperature of construction
-            ####################################################################################################################################################################
+        # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
+        '''
+        경계층 조건이 있는 경우
+        - Left_BC와 Right_BC는 각각 좌측, 우측 공기 노드 온도가 되고
+        - '공기 노드와 맞닿은 표면 노드 사이의 열류 = 공기 노드와 맞닿은 첫번째 셀의 중심 노드의 열류'의 관계에 의해 방정식이 정의됨
 
+        경계층 조건이 없는 경우
+        - Left_BC와 Right_BC는 Construction의 좌측, 우측 표면온도가됨
+        - 따라서 (1 - R_c_left/(R_c_left + self.R_L[0])), (1 - R_c_right/(R_c_right + self.R_R[-1]))는 각각 1이되기 때문에
+        - 각 방정식은 T_L[n+1,0] = (Left_BC[n+1] - self.T[n+1,0]) + self.T[n+1,0]는 0, T_R[n+1,-1] = (Right_BC[n+1] - self.T[n+1,-1]) + self.T[n+1,-1]는 0이 되어 T_L[n+1,0] = Left_BC, T_R[n+1,-1] = Right_BC.
+        '''
+        T_L[1:,0]  = (1 - self.R_c_left/(self.R_c_left + self.R_L[0])) * (Left_BC[1:] - T[1:,0]) + T[1:,0] # Left surface temperature of construction
+        T_R[1:,-1] = (1 - self.R_c_right/(self.R_c_right + self.R_R[-1])) * (Right_BC[1:] - T[1:,-1]) + T[1:,-1] # Right surface temperature of construction
+        ####################################################################################################################################################################
 
-            # 정상상태 가정을 통한 셀 표면 온도 계산 ######################################################################################################################
-            '''
-            ●: 셀 중심 노드
-            O: 표면 온도 노드
-            R: 셀 열저항
-            
-                     T[i-1]  T_L[i] T[i]  T_R[i]  T[i+1]
-            ... O───────●──────O──────●─────O───────●─── ...
-                        
-                        ───q_in[i]───>●───q_out[i]──>
-            
-            ... O────R[i-1]────O────R[i]────O────R[i+1]─ ...
-            
-            셀 중심 노드간 열류가 일정하다 가정하면 아래 (1)과 (2)를 유도할 수 있다.
-            q_in[i]  = T[i-1] - T_L[i] / R[i-1] = T[i-1] - T[i] / R[i] .....(1)
-            q_out[i] = T_R[i] - T[i+1] / R[i+1] = T[i] - T[i+1] / R[i+1] .....(2)
-            
-            식 (1)과 (2)를, 각 셀의 좌우 표면온도에 대해 정리해 다음과 같이 정리할 수 있음
-            '''
-            nominator_T_L = T[n+1,:-1]/(self.R[:-1]/2) + T[n+1,1:]/(self.R[1:]/2)
-            denominator_T_L = 1/(self.R[:-1]/2) + 1/(self.R[1:]/2)
-            T_L[n+1,1:] = (nominator_T_L / denominator_T_L)
-            
-            nominator_T_R = T[n+1,:-1]/(self.R[:-1]/2) + T[n+1,1:]/(self.R[1:]/2)
-            denominator_T_R = 1/(self.R[:-1]/2) + 1/(self.R[1:]/2)
-            T_R[n+1,:-1] = (nominator_T_R / denominator_T_R)
-            #########################################################################################################################################################
+        # 정상상태 가정을 통한 셀 표면 온도 계산 ######################################################################################################################
+        '''
+        ●: 셀 중심 노드
+        O: 표면 온도 노드
+        R: 셀 열저항
 
-            # Heatflux
-            q_in[n+1,1:]   = self.K_L[1:]*(T[n+1,:-1] - T[n+1,1:])
-            q_in[n+1,0]    = self.K_L[0]*(T_L[n+1,0] - T[n+1,0])
-            q_out[n+1,:-1] = self.K_R[:-1]*(T[n+1,:-1] - T[n+1,1:])
-            q_out[n+1,-1]  = self.K_R[-1]*(T[n+1,-1] - T_R[n+1,-1])
-            q[n+1,:]       = (q_in[n+1,:] + q_out[n+1,:])/2
-            
+                 T[i-1]  T_L[i] T[i]  T_R[i]  T[i+1]
+        ... O───────●──────O──────●─────O───────●─── ...
+
+                    ───q_in[i]───>●───q_out[i]──>
+
+        ... O────R[i-1]────O────R[i]────O────R[i+1]─ ...
+
+        셀 중심 노드간 열류가 일정하다 가정하면 아래 (1)과 (2)를 유도할 수 있다.
+        q_in[i]  = T[i-1] - T_L[i] / R[i-1] = T[i-1] - T[i] / R[i] .....(1)
+        q_out[i] = T_R[i] - T[i+1] / R[i+1] = T[i] - T[i+1] / R[i+1] .....(2)
+
+        식 (1)과 (2)를, 각 셀의 좌우 표면온도에 대해 정리해 다음과 같이 정리할 수 있음
+        '''
+        nominator   = T[1:,:-1]/(self.R[:-1]/2) + T[1:,1:]/(self.R[1:]/2)
+        denominator = 1/(self.R[:-1]/2) + 1/(self.R[1:]/2)
+        T_L[1:,1:]  = nominator / denominator
+        T_R[1:,:-1] = nominator / denominator
+        #########################################################################################################################################################
+
+        # Heatflux
+        q_in[1:,1:]   = self.K_L[1:]*(T[1:,:-1] - T[1:,1:])
+        q_in[1:,0]    = self.K_L[0]*(T_L[1:,0] - T[1:,0])
+        q_out[1:,:-1] = self.K_R[:-1]*(T[1:,:-1] - T[1:,1:])
+        q_out[1:,-1]  = self.K_R[-1]*(T[1:,-1] - T_R[1:,-1])
+        q = (q_in + q_out)/2
+
         self._warn_outside_physical_range(T, Left_BC, Right_BC, dt)
 
         # Broadcasting for exergy calculations
@@ -447,13 +465,12 @@ class Construction:
         dt : float
             시간 간격 [s]
         """
-        lowest  = np.minimum(np.minimum.accumulate(np.minimum(Left_BC, Right_BC)), T[0,0])
-        highest = np.maximum(np.maximum.accumulate(np.maximum(Left_BC, Right_BC)), T[0,0])
+        lowest  = np.minimum(np.minimum.accumulate(np.minimum(Left_BC, Right_BC)), T[0].min())
+        highest = np.maximum(np.maximum.accumulate(np.maximum(Left_BC, Right_BC)), T[0].max())
         excess  = np.maximum(lowest - T.min(axis=1), T.max(axis=1) - highest)
         n = np.argmax(excess)
-        R_L_eff = self.R_L.copy(); R_L_eff[0] += self.R_c_left
-        R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
-        dt_limit = np.min(2 * self.dx * self.C / (1/R_L_eff + 1/R_R_eff))
+        K_left, K_right = self._neighbour_conductances()
+        dt_limit = np.min(2 * self.dx * self.C / (K_left + K_right))
         if dt <= dt_limit or not excess[n] > 1e-3:
             return
         # The 0.999 keeps the rounded value in the message below the exact limit.
