@@ -664,9 +664,9 @@ class Construction:
         self.results['pseudo_unsteady'] = {}
 
         # unit conversion
-        Left_BC  = C2K(Left_BC)
-        Right_BC = C2K(Right_BC)
-        T0       = C2K(T0)
+        Left_BC  = C2K(_to_float_array(Left_BC))
+        Right_BC = C2K(_to_float_array(Right_BC))
+        T0       = C2K(_to_float_array(T0))
 
         # Check if Left_BC and Right_BC have the same length
         if len(Left_BC) != len(Right_BC):
@@ -731,8 +731,7 @@ class Construction:
             'q_intf': q_intf,         # Interface heat flux [W/m2] 
             'q_node': q_node,         # Node heat flux [W/m2]
             'CXcR': CXcR,             # Exergy consumption rate [W/m2]
-            # float32 입력에서도 온도 비를 배정밀도로 계산해야 수지가 맞으므로 T0를 float64로 바꿈
-            **self._exergy_balance(T0.reshape(-1).astype(float), np.column_stack((Left_BC, Right_BC)), q[:,0], q[:,0], np.zeros_like(CXcR), CXcR),
+            **self._exergy_balance(T0.reshape(-1), np.column_stack((Left_BC, Right_BC)), q[:,0], q[:,0], np.zeros_like(CXcR), CXcR),
             'R_L_cumsum': R_L_cumsum, # Cumulative left resistances
             'R_cumsum': R_cumsum,     # Cumulative resistances
             'simulation_type': 'pseudo_unsteady'
