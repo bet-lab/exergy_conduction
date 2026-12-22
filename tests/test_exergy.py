@@ -126,6 +126,50 @@ class UnsteadyConductionTest(unittest.TestCase):
                 self.assertLess(error, 1e-9)
         print(f"Energy balance: 24 walls, worst relative residual {worst:.2e}", flush=True)
 
+    def test_solver_repeats_the_public_tdma_step(self) -> None:
+        """Every row equals one TDMA call on the row before it with the mean boundary temperatures."""
+        wall = layered_wall()
+        left, right = 15 + np.random.default_rng(7).normal(0, 3, (2, 50)).cumsum(axis=1)
+        temperature = solve(wall, left, right, 12.0, 600)["T"]
+        for n in range(len(temperature) - 1):
+            means = [(side[n] + side[n + 1]) / 2 + KELVIN for side in (left, right)]
+            expected = wall.TDMA(temperature[n], *means, 600)
+            np.testing.assert_allclose(temperature[n + 1], expected, rtol=0, atol=1e-10)
+
+    def test_each_run_uses_the_current_wall_and_time_step(self) -> None:
+        """Changing the air films, a resistance or dt between runs gives the result of a new wall."""
+
+        def soften(wall: Construction) -> None:
+            """Double the resistance of every cell and both neighbour links."""
+            for name in ("R", "R_L", "R_R"):
+                setattr(wall, name, 2 * getattr(wall, name))
+            for name in ("K", "K_L", "K_R"):
+                setattr(wall, name, getattr(wall, name) / 2)
+
+        left, right = np.linspace(0, 10, 60), np.full(60, 20.0)
+        changes = {
+            "air films": (lambda wall: wall.boundary_layer(5.0, None), 600),
+            "resistance": (soften, 600),
+            "time step": (lambda wall: None, 60),
+        }
+        for name, (change, dt) in changes.items():
+            with self.subTest(change=name):
+                used, new = layered_wall(), layered_wall()
+                before = solve(used, left, right, 12.0, 600)["CXcR"]
+                change(used)
+                change(new)
+                after = solve(used, left, right, 12.0, dt)["CXcR"]
+                np.testing.assert_array_equal(after, solve(new, left, right, 12.0, dt)["CXcR"])
+                self.assertGreater(np.abs(after - before).max(), 1e-3)
+
+    def test_one_cell_wall_follows_its_lumped_capacity(self) -> None:
+        """A wall of one cell cools towards the boundary temperature with its own time constant."""
+        wall = Construction([Layer(0.01, 0.01, 1.0, 1000, 2000)])
+        result = solve(wall, np.zeros(181), np.zeros(181), 10.0, 1.0)
+        time_constant = 0.01 * 2e6 / (2 * 1.0 / 0.005)
+        expected = 10 * np.exp(-np.arange(180) / time_constant)
+        np.testing.assert_allclose(result["T"][:, 0] - KELVIN, expected, rtol=0, atol=2e-3)
+
     def test_temperatures_outside_the_physical_range_raise_a_warning(self) -> None:
         """A step change with hourly steps warns; steps within the stated limit stay in range."""
 
