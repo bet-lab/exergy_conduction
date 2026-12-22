@@ -145,3 +145,22 @@ def repeating_state(step: StepMatrices, u: np.ndarray) -> np.ndarray:
     one_period = np.linalg.matrix_power(step.P, len(u) - 1)
     T_start = np.linalg.solve(np.eye(len(one_period)) - one_period, march(step, u, 0.0)[-1])
     return march(step, u, T_start)
+
+
+def remove_alternation(T: np.ndarray) -> np.ndarray:
+    """
+    Crank-Nicolson으로 구한 반복 상태에서, 스텝마다 부호가 바뀌는 반올림 오차를 없앱니다.
+
+    Crank-Nicolson은 스텝 양 끝 입력의 평균만 쓰므로 정확한 반복 상태에는 부호가 번갈아 바뀌는 성분이 없습니다.
+    그런데 얇은 금속에서는 이 성분이 거의 줄지 않아, 스텝 수가 짝수이면 반올림 오차가 쌓여 큰 열류로 나타납니다.
+
+    Parameters:
+    -----------
+    T : np.ndarray
+        repeating_state가 반환한 셀 온도, shape (M+1, N)
+    """
+    steps = len(T) - 1
+    if steps % 2:
+        return T
+    sign = np.where(np.arange(steps + 1) % 2, -1.0, 1.0)[:, None]
+    return T - sign * (sign * T)[:-1].mean(axis=0)

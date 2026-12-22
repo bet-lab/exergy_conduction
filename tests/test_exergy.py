@@ -3,6 +3,7 @@
 from contextlib import redirect_stdout
 from decimal import Decimal, localcontext
 from io import StringIO
+import itertools
 import math
 import re
 import unittest
@@ -577,9 +578,11 @@ class ExactTimeIntegrationTest(unittest.TestCase):
 class PeriodicConductionTest(unittest.TestCase):
     """Check the repeating state against marching, closed forms and balances over one period."""
 
-    def periodic(self, wall: Construction, left: np.ndarray, right: np.ndarray, dt: float, method: str) -> dict:
-        """Solve one period with an environment of 10 degC and return the results."""
-        wall.solve_periodic_exergy_conduction(np.full(len(left), 10.0), left, right, dt, method)
+    def periodic(
+        self, wall: Construction, left: np.ndarray, right: np.ndarray, dt: float, method: str, environment=10.0
+    ) -> dict:
+        """Solve one period with a constant or given environment temperature and return the results."""
+        wall.solve_periodic_exergy_conduction(np.full(len(left), environment), left, right, dt, method)
         return wall.results["periodic"]
 
     def random_day(self, seed: int, points: int) -> np.ndarray:
@@ -588,21 +591,31 @@ class PeriodicConductionTest(unittest.TestCase):
         return np.hstack((values, values[:, :1]))
 
     def test_one_period_equals_the_last_day_of_a_long_run(self) -> None:
-        """Every result matches the fortieth repetition of a random day, for both methods."""
-        day, dt = self.random_day(5, 48), 1800
-        repeated = np.hstack([day[:, :-1]] * 40 + [day[:, :1]])
-        for method in ("crank-nicolson", "exact"):
-            with self.subTest(method=method), warnings.catch_warnings():
+        """Every result matches the fortieth repetition of a random day of even or odd length."""
+        dt = 1800
+        for steps, method in itertools.product((48, 47), ("crank-nicolson", "exact")):
+            day = np.vstack((self.random_day(5, steps), self.random_day(6, steps)[0]))
+            *repeated, environment = np.hstack([day[:, :-1]] * 40 + [day[:, :1]])
+            with self.subTest(steps=steps, method=method), warnings.catch_warnings():
                 warnings.simplefilter("ignore", RuntimeWarning)
-                marched = solve(layered_wall(), *repeated, 30.0, dt, method=method)
-                result = self.periodic(layered_wall(), *day, dt, method)
+                marched = solve(layered_wall(), *repeated, 30.0, dt, environment, method)
+                result = self.periodic(layered_wall(), *day[:2], dt, method, day[2])
                 self.assertEqual(set(result), set(marched))
                 for key, value in marched.items():
                     if isinstance(value, np.ndarray):
-                        self.assertEqual(len(result[key]), 48)
+                        self.assertEqual(len(result[key]), steps)
                         np.testing.assert_allclose(
-                            result[key], value[-48:], rtol=0, atol=1e-8, err_msg=key
+                            result[key], value[-steps:], rtol=0, atol=1e-8, err_msg=key
                         )
+
+    def test_metal_sheet_in_equilibrium_carries_no_heat(self) -> None:
+        """Crank-Nicolson barely damps a 10 um copper cell, but round-off does not add up to a flux."""
+        for steps, method in itertools.product((24, 23), ("crank-nicolson", "exact")):
+            with self.subTest(steps=steps, method=method):
+                sheet, warm = Construction([Layer(4e-5, 1e-5, 400, 385, 8960)]), np.full(steps + 1, 20.0)
+                result = self.periodic(sheet, warm, warm, 3600, method)
+                for key in ("q", "q_in", "q_out", "q_half"):
+                    np.testing.assert_allclose(result[key], 0, atol=0.01, err_msg=key)
 
     def test_daily_sine_matches_the_analytical_harmonic_solution(self) -> None:
         """Both methods reproduce the exact slab solution from the first row on."""
@@ -675,12 +688,52 @@ class PeriodicConductionTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "crank-nicolson"):
             layered_wall().solve_periodic_exergy_conduction(closed, closed, closed, 60, "euler")
 
+    def test_round_off_between_the_ends_of_a_period_is_ignored(self) -> None:
+        """Ends that differ by 0.9 uK give the closed period, even through a copper sheet."""
+        closed = np.array([10.0, 14.0, 12.0, 10.0])
+        nearly = closed + np.array([0, 0, 0, 9e-7])
+        given = nearly.copy()
+        sheet = Construction([Layer(0.001, 0.001, 400, 385, 8960)])
+        for method in ("crank-nicolson", "exact"):
+            with self.subTest(method=method):
+                expected = self.periodic(sheet, closed, closed, 3600, method, closed)
+                result = self.periodic(sheet, nearly, nearly, 3600, method, nearly)
+                for key in ("T", "q_in", "CXcR"):
+                    np.testing.assert_array_equal(result[key], expected[key])
+        np.testing.assert_array_equal(nearly, given)
+        with self.assertRaisesRegex(ValueError, "Left_BC must hold one period"):
+            self.periodic(sheet, closed + np.array([0, 0, 0, 2e-6]), closed, 3600, "exact")
+
+    def test_invalid_input_leaves_earlier_results_alone(self) -> None:
+        """Missing values, two-dimensional arrays and an impossible time step raise a clear error."""
+        day = np.array([10.0, 14.0, 12.0, 10.0])
+        wall = layered_wall()
+        before = self.periodic(wall, day, day, 3600, "exact")
+        missing = np.array([10.0, np.nan, 12.0, 10.0])
+        cases = [
+            (position, missing, f"{name} must not contain")
+            for position, name in enumerate(("T0", "Left_BC", "Right_BC"))
+        ]
+        cases += [(1, np.tile(day[:, None], 2), "one-dimensional")]
+        cases += [(3, dt, "dt must be a positive number") for dt in (0, -60, np.nan, np.inf)]
+        for position, value, message in cases:
+            for method in ("crank-nicolson", "exact"):
+                arguments = [day, day, day, 3600, method]
+                arguments[position] = value
+                with self.subTest(message=message, value=value, method=method):
+                    with self.assertRaisesRegex(ValueError, message):
+                        wall.solve_periodic_exergy_conduction(*arguments)
+        self.assertIs(wall.results["periodic"], before)
+        self.assertEqual(wall.tN, 4)
+
     def test_large_steps_warn_only_with_crank_nicolson(self) -> None:
         """Switching between 0 and 20 degC every 12 hours overshoots with hourly Crank-Nicolson steps."""
         switched = np.repeat([0.0, 20.0, 0.0], [12, 12, 1])
         wall = HarmonicSlab().wall()
-        with self.assertWarnsRegex(RuntimeWarning, r"outside the 0\.000 to 20\.000 °C range of the boundary"):
-            self.periodic(wall, switched, switched, 3600, "crank-nicolson")
+        message = r"outside the 0\.000 to 20\.000 °C range of the boundary"
+        with self.assertWarnsRegex(RuntimeWarning, message) as caught:
+            wall.solve_periodic_exergy_conduction(switched, switched, switched, 3600)
+        self.assertEqual(caught.filename, __file__)
         with warnings.catch_warnings():
             warnings.simplefilter("error")
             result = self.periodic(wall, switched, switched, 3600, "exact")

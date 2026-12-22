@@ -366,7 +366,8 @@ class Construction:
         Raises:
         -------
         ValueError
-            세 배열의 길이가 다르거나, 첫 값과 마지막 값이 같지 않은 경우
+            dt가 양수가 아니거나, 배열에 NaN이나 무한대가 있거나, 세 배열의 길이가 다르거나, 첫 값과 마지막 값의
+            차이가 1e-6 K보다 큰 경우. 이보다 작은 차이는 반올림 오차로 보고 마지막 값을 첫 값으로 바꿉니다.
 
         Warns:
         ------
@@ -374,15 +375,20 @@ class Construction:
             계산된 온도가 한 주기의 경계 온도 범위를 벗어난 경우
         """
         self._check_method(method)
+        if not 0 < dt < np.inf:
+            raise ValueError(f"dt must be a positive number of seconds, not {dt!r}.")
         T0, Left_BC, Right_BC = (C2K(_to_float_array(arr)) for arr in (T0, Left_BC, Right_BC))
-        if not len(T0) == len(Left_BC) == len(Right_BC) >= 2:
-            raise ValueError("T0, Left_BC and Right_BC must have the same length of at least two.")
+        if not T0.shape == Left_BC.shape == Right_BC.shape == (T0.size,) or T0.size < 2:
+            raise ValueError("T0, Left_BC and Right_BC must be one-dimensional with the same length of at least two.")
         for name, arr in (("T0", T0), ("Left_BC", Left_BC), ("Right_BC", Right_BC)):
-            if not abs(arr[-1] - arr[0]) <= 1e-6:
+            if not np.isfinite(arr).all():
+                raise ValueError(f"{name} must not contain missing or infinite values.")
+            if abs(arr[-1] - arr[0]) > 1e-6:
                 raise ValueError(
                     f"{name} must hold one period including both ends, so its first and last values must be equal. "
                     f"If the end is missing, append the first value: np.append({name}, {name}[0])."
                 )
+            arr[-1] = arr[0]
 
         if not hasattr(self, 'results'):
             self.results = {}
@@ -414,6 +420,8 @@ class Construction:
         T = time_steps.repeating_state(step, boundary) if T_init is None else time_steps.march(step, boundary, T_init)
         if method == "exact":
             return T, mean.apply(T[:-1], boundary[:-1], boundary[1:])
+        if T_init is None:
+            T = time_steps.remove_alternation(T)
         return T, midpoint_interpolate(T, axis=0)
 
     def _store_transient_results(self, simulation_type: str, T: np.ndarray, T_half: np.ndarray, boundary: np.ndarray, T0: np.ndarray, dt: float, method: str) -> None:

@@ -407,12 +407,14 @@ at time `n * dt`, and boundary temperatures vary linearly within a step. See
 
 Solve the state that `solve_unsteady_exergy_conduction` approaches when one period of boundary
 temperatures repeats forever. The initial temperature follows from the condition that the wall
-returns to it after one period, so the cost is that of marching two periods.
+returns to it after one period. This takes two marches over the period and one linear solve instead
+of many warm-up periods.
 
 **Parameters:**
 - `T0`, `Left_BC`, `Right_BC` (np.ndarray): Environment and boundary temperatures [°C] of one
   period, shape `(tN,)`. They include both ends of the period, so the first and last values must
-  be equal. If the end is missing, append the first value: `np.append(T0, T0[0])`.
+  be equal (to within 10⁻⁶ K; the first one is used). If the end is missing, append the first value:
+  `np.append(T0, T0[0])`.
 - `dt` (float): Time step [s]
 - `method` (str): Time integration method, as for the unsteady solver
 
@@ -422,7 +424,8 @@ returns to it after one period, so the cost is that of marching two periods.
 **Results Dictionary:** the entries and shapes of the unsteady results. The `tN-1` rows cover one
 period. The first row of `q`, `q_in` and `q_out` holds the heat flux at that time for both methods.
 
-**Raises:** `ValueError` if the arrays differ in length or do not end at their first value.
+**Raises:** `ValueError` if the arrays differ in length, contain missing values or do not end at
+their first value, or if `dt` is not positive. Earlier results then stay as they were.
 
 ##### `solve_pseudo_unsteady_exergy_conduction(T0, Left_BC, Right_BC)`
 
