@@ -31,17 +31,26 @@ The `exergy-conduction` library enables detailed thermal and exergy analysis of 
 - Pandas >= 2.3.1
 - tqdm >= 4.67.1
 
-### Install Dependencies
-
-```bash
-pip install numpy pandas tqdm
-```
-
-Or install from the project directory:
+### Install the Solver
 
 ```bash
 pip install -e .
 ```
+
+This installs the package with NumPy, pandas and tqdm only.
+
+### Install the Figure and Notebook Packages
+
+The notebooks and plotting scripts also use Jupyter, Matplotlib, SciPy, openpyxl and a pinned
+revision of dartwork-mpl. They are in the `figures` dependency group, which uv installs by
+default:
+
+```bash
+uv sync
+```
+
+Use `uv sync --no-default-groups` for the solver alone. pip does not read the pinned
+dartwork-mpl revision, so install the figure environment with uv.
 
 ## Regression and dependency checks
 
@@ -55,21 +64,23 @@ uv run --no-project --python 3.12 scripts/check.py probe 3.15
 
 The first Python version runs the script. The last argument selects the interpreter under
 test and also accepts its executable path. Each invocation uses a fresh environment with
-single-threaded numerical and install settings. It prints the full installed versions,
-verifies dependency compatibility and the dartwork-mpl Git revision, checks the installed
-package import, and renders a small heatmap with the research plotting style. The TDMA
-suite reports maximum absolute deviations for 99 stationary profiles and one transient
-Crank–Nicolson mode. The exergy suite compares a daily cycle with the analytical slab
-solution, checks the energy balance of 24 random walls, and compares steady exergy
-consumption with entropy generation through a layered wall with air films.
+single-threaded numerical and install settings. The `locked` and `probe` modes first install
+the solver without the `figures` group and run the exergy suite, then add the group. Every
+mode then prints the full installed versions, verifies dependency compatibility and the
+dartwork-mpl Git revision, checks the installed package import, and renders a small heatmap
+with the research plotting style. The TDMA suite reports maximum absolute deviations for 99
+stationary profiles and one transient Crank–Nicolson mode. The exergy suite compares a daily
+cycle with the analytical slab solution, checks the energy balance of 24 random walls, and
+compares steady exergy consumption with entropy generation through a layered wall with air
+films.
 
 - **Locked CI** verifies that `uv.lock` matches the project metadata and installs it with a
   non-editable project build. Pull requests to `main` run Python 3.12 and 3.14. Changes
   outside `README.md` and `docs/` also run 3.13. Pushes to `main`, monthly runs and published
   releases run all three.
 - **Stable dependency candidates** resolve the highest compatible stable versions under
-  the project's production requirements on Python 3.12–3.14. They use the existing
-  dartwork-mpl Git URL and commit. Manually dispatched runs report the
+  the solver requirements and the `figures` group on Python 3.12–3.14. They use the
+  existing dartwork-mpl Git URL and commit. Manually dispatched runs report the
   versions or the point of failure in the job log and retain logs from the check step.
 - **CPython 3.15 preflight** checks the existing lock in the manually dispatched
   compatibility workflow. Install stable CPython 3.15 before running this check locally.

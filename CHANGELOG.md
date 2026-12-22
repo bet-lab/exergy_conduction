@@ -1,6 +1,6 @@
 # Changelog
 
-Changes that affect numerical results or printed values.
+Changes that affect numerical results, printed values or installation.
 
 ## Unreleased
 
@@ -17,3 +17,5 @@ Changes that affect numerical results or printed values.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
   previously added up rates, so the value depended on the number of steps. It also reports the
   time interval, the duration and the average rate over the whole wall.
+- Installing the package brings in NumPy, pandas and tqdm only. The figure and notebook
+  packages moved to the `figures` dependency group, which `uv sync` still installs by default.
