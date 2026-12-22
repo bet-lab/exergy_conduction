@@ -1,0 +1,245 @@
+"""Check conduction and exergy results of the installed solver against independent physics."""
+
+from contextlib import redirect_stdout
+from io import StringIO
+import re
+import unittest
+import warnings
+
+from exergy_conduction import Construction, Layer
+import numpy as np
+
+
+KELVIN = 273.15
+DAY = 86400
+
+
+def solve(
+    wall: Construction,
+    left: np.ndarray,
+    right: np.ndarray,
+    initial: float,
+    dt: float,
+    environment: float = 10.0,
+) -> dict:
+    """Run the unsteady solver with a constant environment temperature and return its results."""
+    wall.solve_unsteady_exergy_conduction(
+        np.full(len(left), environment), left, right, initial, dt
+    )
+    return wall.results["unsteady"]
+
+
+def layered_wall() -> Construction:
+    """Return a plaster, insulation and concrete wall with air films on both faces."""
+    wall = Construction(
+        [
+            Layer(0.02, 0.01, 0.7, 1000, 1800),
+            Layer(0.10, 0.01, 0.04, 1030, 30),
+            Layer(0.15, 0.01, 1.4, 880, 2400),
+        ]
+    )
+    wall.boundary_layer(25.0, 8.0)
+    return wall
+
+
+class UnsteadyConductionTest(unittest.TestCase):
+    """Compare transient temperatures, fluxes and exergy with solutions the solver does not use."""
+
+    def test_daily_cycle_matches_the_analytical_harmonic_solution(self) -> None:
+        """Ten-minute steps reproduce the exact periodic slab solution on the fifth day.
+
+        The left face follows a sine about 20 degC and the right face stays at 20 degC. The
+        exact field is Im(A sinh(m (L - x)) / sinh(m L) exp(i w t)) with m = sqrt(i w / alpha).
+        """
+        thickness, conductivity, capacity, density = 0.2, 1.4, 880, 2400
+        amplitude, omega, dt, dx = 10.0, 2 * np.pi / DAY, 600, 0.01
+        root = np.sqrt(1j * omega * density * capacity / conductivity)
+
+        def exact(x: np.ndarray, t: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+            """Return exact temperature [K] and heat flux [W/m2] on a (time, position) grid."""
+            phase = amplitude * np.exp(1j * omega * t)[:, None] / np.sinh(root * thickness)
+            temperature = 20 + KELVIN + (phase * np.sinh(root * (thickness - x))).imag
+            flux = (conductivity * root * phase * np.cosh(root * (thickness - x))).imag
+            return temperature, flux
+
+        time = np.arange(5 * DAY // dt + 1) * dt
+        left = 20 + amplitude * np.sin(omega * time)
+        wall = Construction([Layer(thickness, dx, conductivity, capacity, density)])
+        result = solve(wall, left, np.full(len(time), 20.0), 20.0, dt)
+        last_day = slice(4 * DAY // dt, 5 * DAY // dt)
+
+        position = (np.arange(wall.DN) + 0.5) * dx
+        temperature, _ = exact(position, time[last_day])
+        temperature_error = np.abs(result["T"][last_day] - temperature).max()
+
+        _, flux = exact(np.array([0.0]), time[last_day])
+        flux_error = np.abs(result["q_in"][last_day, 0] - flux[:, 0]).max() / np.abs(flux).max()
+
+        fine_x = (np.arange(400) + 0.5) * thickness / 400
+        fine_t = (np.arange(1440) + 0.5) * DAY / 1440
+        temperature, flux = exact(fine_x, fine_t)
+        entropy = flux**2 / (conductivity * temperature**2)
+        expected = (10 + KELVIN) * entropy.sum() * (thickness / 400) * (DAY / 1440)
+        exergy_error = abs(result["CXcR"][last_day].sum() * dt / expected - 1)
+
+        print(
+            f"Harmonic slab: temperature error {temperature_error:.4f} K, "
+            f"surface flux {flux_error:.3%}, daily exergy {exergy_error:.3%}",
+            flush=True,
+        )
+        self.assertLess(temperature_error, 0.02)
+        self.assertLess(flux_error, 0.01)
+        self.assertLess(exergy_error, 0.01)
+
+    def test_every_step_conserves_energy_in_every_cell(self) -> None:
+        """Heat stored over a step equals the net reported heat flux, for seeded random walls.
+
+        The first step is excluded because the solver reports zero flux at the initial time.
+        """
+        rng = np.random.default_rng(20261222)
+        worst = 0.0
+        for case in range(24):
+            layers = [
+                Layer(
+                    dx * cells,
+                    dx,
+                    rng.uniform(0.03, 3),
+                    rng.uniform(700, 1500),
+                    rng.uniform(20, 2500),
+                )
+                for dx, cells in zip(rng.choice([0.005, 0.01, 0.02], 3), rng.integers(2, 7, 3))
+            ][: rng.integers(1, 4)]
+            wall = Construction(layers)
+            films = [None if rng.random() < 0.3 else rng.uniform(2, 40) for _ in range(2)]
+            wall.boundary_layer(*films)
+            dt = float(rng.choice([30, 600, 3600]))
+            left, right = 15 + rng.normal(0, 2, (2, 40)).cumsum(axis=1)
+            with self.subTest(case=case, cells=wall.DN, films=films, dt=dt):
+                with warnings.catch_warnings():
+                    warnings.simplefilter("ignore", RuntimeWarning)
+                    result = solve(wall, left, right, 15.0, dt)
+                stored = wall.C * wall.dx * np.diff(result["T"], axis=0)
+                net = dt * (result["q_in_half"] - result["q_out_half"])[:-1]
+                scale = np.abs(dt * result["q_in_half"]).max()
+                error = np.abs(stored - net)[1:].max() / scale
+                worst = max(worst, error)
+                self.assertLess(error, 1e-9)
+        print(f"Energy balance: 24 walls, worst relative residual {worst:.2e}", flush=True)
+
+    def test_temperatures_outside_the_physical_range_raise_a_warning(self) -> None:
+        """A step change with hourly steps warns; steps within the stated limit stay in range."""
+
+        def step_change(dt: float) -> np.ndarray:
+            """Cool one face of a uniform slab and heat the other for a day; return degC."""
+            points = int(DAY / dt) + 1
+            wall = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
+            result = solve(wall, np.full(points, 5.0), np.full(points, 20.0), 12.5, dt)
+            return result["T"] - KELVIN
+
+        message = r"dt=3600 s.* span -0\.338 to 25\.338 °C, outside the 5\.000 to 20\.000 °C.*dt <= 100\.5"
+        with self.assertWarnsRegex(RuntimeWarning, message):
+            step_change(3600)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            temperature = step_change(100)
+            self.assertGreaterEqual(temperature.min(), 5.0)
+            self.assertLessEqual(temperature.max(), 20.0)
+
+            hourly = 20 + 10 * np.sin(2 * np.pi * np.arange(49) / 24)
+            smooth = Construction([Layer(0.2, 0.01, 1.4, 880, 2400)])
+            solve(smooth, hourly, np.full(49, 20.0), 20.0, 3600)
+
+    def test_round_off_and_missing_input_do_not_blame_the_time_step(self) -> None:
+        """Single-precision drift below the step limit and NaN boundaries raise no step warning."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            wall = Construction([Layer(*np.float32([0.2, 0.01, 1.4, 880, 2400]))])
+            wall.boundary_layer(0.5, 0.5)
+            constant = np.full(3001, 20.0)
+            result = solve(wall, constant, constant, 20.0, 60)
+            self.assertGreater(np.abs(result["T"] - KELVIN - 20).max(), 1e-3)
+
+            missing = np.full(25, 20.0)
+            missing[12] = np.nan
+            solve(
+                Construction([Layer(0.2, 0.01, 1.4, 880, 2400)]),
+                missing, np.full(25, 5.0), 12.5, 3600,
+            )
+
+
+class ExergyTest(unittest.TestCase):
+    """Compare exergy consumption with the Gouy-Stodola relation for steady conduction."""
+
+    def test_steady_exergy_matches_entropy_generation(self) -> None:
+        """Both solvers give T0 q (1/T_cold - 1/T_hot) between the wall faces.
+
+        The heat flux comes from the series resistance of the layers and both air films.
+        """
+        resistance = 1 / 25 + 0.02 / 0.7 + 0.10 / 0.04 + 0.15 / 1.4 + 1 / 8
+        left, right, environment = 0.0, 22.0, 12.0
+        flux = (left - right) / resistance
+        left_face = left + KELVIN - flux / 25
+        right_face = right + KELVIN + flux / 8
+        expected = (environment + KELVIN) * flux * (1 / right_face - 1 / left_face)
+
+        wall = layered_wall()
+        ones = np.ones(2000)
+        unsteady = solve(wall, left * ones, right * ones, 10.0, 600, environment)
+        np.testing.assert_allclose(unsteady["CXcR"][-1].sum(), expected, rtol=1e-4)
+
+        wall.solve_pseudo_unsteady_exergy_conduction(
+            np.array([environment, environment + 10]), np.full(2, left), np.full(2, right)
+        )
+        pseudo = wall.results["pseudo_unsteady"]["CXcR"].sum(axis=1)
+        scaled = expected * np.array([1, (environment + 10 + KELVIN) / (environment + KELVIN)])
+        np.testing.assert_allclose(pseudo, scaled, rtol=1e-10)
+        print(f"Steady layered wall: exergy consumption {expected:.6f} W/m2", flush=True)
+
+
+class SummaryTest(unittest.TestCase):
+    """Read the printed summary the way a user does."""
+
+    def summary(self, wall: Construction, kind: str) -> str:
+        """Return the text printed for one simulation type."""
+        with redirect_stdout(StringIO()) as text:
+            wall.print_simulation_summary(kind)
+        return text.getvalue()
+
+    def test_total_exergy_is_a_time_integral(self) -> None:
+        """The printed total for one day does not depend on the time step."""
+        totals = {}
+        for dt in (60, 600):
+            time = np.arange(DAY // dt + 1) * dt
+            wall = layered_wall()
+            left = 15 + 5 * np.sin(2 * np.pi * time / DAY)
+            solve(wall, left, np.full(len(time), 15.0), 15.0, dt)
+            text = self.summary(wall, "unsteady")
+            self.assertIn(f"Time interval: {dt} seconds", text)
+            self.assertIn("Total simulation time: 24.0 hours", text)
+            match = re.search(r"Total exergy consumption: ([\d.]+) kJ/m²", text)
+            self.assertIsNotNone(match, text)
+            totals[dt] = float(match[1])
+            integral = wall.results["unsteady"]["CXcR"].sum() * dt / 1000
+            self.assertAlmostEqual(totals[dt], integral, places=5)
+        self.assertAlmostEqual(totals[600] / totals[60], 1, delta=0.01)
+
+    def test_summary_describes_the_requested_simulation(self) -> None:
+        """A pseudo-unsteady run has no time step, so it reports a rate and no time integral."""
+        wall = layered_wall()
+        solve(wall, np.full(25, 5.0), np.full(25, 5.0), 5.0, 3600)
+        wall.solve_pseudo_unsteady_exergy_conduction(
+            np.full(3, 12.0), np.zeros(3), np.full(3, 22.0)
+        )
+        self.assertIn("Time steps: 24", self.summary(wall, "unsteady"))
+        text = self.summary(wall, "pseudo_unsteady")
+        self.assertIn("Time steps: 3", text)
+        self.assertNotIn("Total exergy consumption", text)
+        self.assertNotIn("Time interval", text)
+        rate = wall.results["pseudo_unsteady"]["CXcR"][0].sum()
+        self.assertIn(f"Average wall exergy consumption rate: {rate:.6f} W/m²", text)
+
+
+if __name__ == "__main__":
+    result = unittest.main(verbosity=2, exit=False).result
+    if result.testsRun == 0 or not result.wasSuccessful() or result.skipped:
+        raise SystemExit(1)

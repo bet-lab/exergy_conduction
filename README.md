@@ -59,7 +59,9 @@ single-threaded numerical and install settings. It prints the full installed ver
 verifies dependency compatibility and the dartwork-mpl Git revision, checks the installed
 package import, and renders a small heatmap with the research plotting style. The TDMA
 suite reports maximum absolute deviations for 99 stationary profiles and one transient
-Crank–Nicolson mode.
+Crank–Nicolson mode. The exergy suite compares a daily cycle with the analytical slab
+solution, checks the energy balance of 24 random walls, and compares steady exergy
+consumption with entropy generation through a layered wall with air films.
 
 - **Locked CI** verifies that `uv.lock` matches the project metadata and installs it with a
   non-editable project build. Pull requests to `main` run Python 3.12 and 3.14. Changes
@@ -101,13 +103,13 @@ concrete = Layer(
 # Create multi-layer assembly
 assembly = Construction(layers=[concrete])
 
-# Define boundary conditions (24 hours, hourly data)
-hours = 24
-T_left = np.array([5.0] * hours)   # Left boundary temperature [°C]
-T_right = np.array([20.0] * hours)  # Right boundary temperature [°C]
-T_env = np.array([10.0] * hours)    # Environment temperature for exergy [°C]
+# Define boundary conditions (24 hours, one value per minute including both ends)
+dt = 60                              # Time step: 1 minute [s]
+points = 24 * 3600 // dt + 1
+T_left = np.full(points, 5.0)        # Left boundary temperature [°C]
+T_right = np.full(points, 20.0)      # Right boundary temperature [°C]
+T_env = np.full(points, 10.0)        # Environment temperature for exergy [°C]
 T_initial = 12.5                     # Initial temperature [°C]
-dt = 3600                            # Time step: 1 hour [s]
 
 # Run unsteady-state simulation
 assembly.solve_unsteady_exergy_conduction(
@@ -155,13 +157,12 @@ assembly.boundary_layer(
 )
 
 # Define time-varying boundary conditions
-hours = 24
-time = np.arange(hours)
-T_left = 10 + 5 * np.sin(2 * np.pi * time / 24)  # Sinusoidal left boundary temp [°C]
-T_right = np.array([22.0] * hours)                # Constant right boundary temp [°C]
-T_env = np.array([12.0] * hours)                  # Environment temp [°C]
+dt = 60                                            # 1 minute time step [s]
+time = np.arange(24 * 3600 // dt + 1) * dt         # 24 hours including both ends [s]
+T_left = 10 + 5 * np.sin(2 * np.pi * time / 86400) # Sinusoidal left boundary temp [°C]
+T_right = np.full(len(time), 22.0)                 # Constant right boundary temp [°C]
+T_env = np.full(len(time), 12.0)                   # Environment temp [°C]
 T_initial = 15.0                                   # Initial temp [°C]
-dt = 3600                                          # 1 hour time step [s]
 
 # Run simulation
 assembly.solve_unsteady_exergy_conduction(
@@ -214,7 +215,7 @@ exergy_consumption = results['CXcR']     # Exergy consumption rate [W/m²]
 # Compare with unsteady results
 print("Pseudo-unsteady simulation completed")
 print(f"Average heat flux: {heat_flux.mean():.2f} W/m²")
-print(f"Total exergy consumption: {exergy_consumption.sum():.6f} W/m²")
+print(f"Average exergy consumption rate: {exergy_consumption.sum(axis=1).mean():.6f} W/m²")
 ```
 
 ## API Reference
@@ -318,7 +319,9 @@ Set convection heat transfer coefficients at boundaries.
 
 ##### `solve_unsteady_exergy_conduction(T0, Left_BC, Right_BC, T_init, dt)`
 
-Solve unsteady-state exergy conduction problem.
+Solve unsteady-state exergy conduction problem. Element `n` of each input array is the value
+at time `n * dt`. Each step uses the mean of the boundary temperatures at its start and end.
+See [Time Step](#time-step) for choosing `dt`.
 
 **Parameters:**
 - `T0` (np.ndarray): Environment temperature array [°C], shape `(tN,)`
@@ -383,11 +386,12 @@ Print comprehensive simulation summary.
 
 **Output includes:**
 - Construction information (layers, thickness, nodes, thermal resistance)
-- Simulation information (time steps, duration)
+- Simulation information (time steps, and time interval and duration for unsteady results)
 - Boundary condition information
 - Temperature analysis (ranges, variations)
 - Heat flux analysis
-- Exergy consumption analysis
+- Exergy consumption analysis: average rate over the whole wall [W/m²] and, for unsteady
+  results, the total over the simulated time [kJ/m²]
 - Layer details
 
 ##### `get_results(simulation_type='unsteady')`
@@ -461,6 +465,20 @@ List all available simulation results.
 - Layer thickness `L` must be divisible by discretization size `dx`.
 - The library automatically calculates the number of nodes: `DN = L / dx`
 - Each layer can have different `dx` values.
+
+### Time Step
+
+The unsteady solver uses the Crank–Nicolson scheme with the mean of the old and new boundary
+temperatures. A sudden temperature change combined with a large `dt` makes the solution
+oscillate. The solver raises a `RuntimeWarning` when this pushes a node temperature more than
+1 mK outside the range of the initial and boundary temperatures up to that time, which real
+conduction cannot do. Oscillations inside that range raise no warning.
+
+Temperatures stay in range when every cell satisfies `dt * (1/R_L + 1/R_R) <= 2 * dx * C`,
+where `R_L` and `R_R` are the resistances to the neighbouring nodes or boundaries. For a
+uniform layer with fixed surface temperatures this is `dt <= 2 * dx**2 / (3 * alpha)`, about
+100 s in Example 1. The condition is sufficient, not necessary: smoothly varying boundaries
+can give accurate results with larger steps.
 
 ### Result Storage
 

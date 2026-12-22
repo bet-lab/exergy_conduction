@@ -4,6 +4,7 @@ import pandas as pd
 from tqdm import tqdm
 from typing import List
 from dataclasses import dataclass
+import warnings
 # import calc_util as cu
 from . import calc_util as cu
 import math
@@ -213,10 +214,10 @@ class Construction:
             - 현재 시간 단계의 각 construction의 내부 노드 온도 array
         Left_BC : float
             - unit [K]
-            - 왼쪽 경계 온도 array (좌측 boundary layer를 None로 지정한 경우, Construction의 좌측 표면 온도, None이 아닌 경우, 좌측 boundary layer(공기층)의 온도)
+            - 시간 간격 dt 동안의 왼쪽 경계 평균 온도 (좌측 boundary layer를 None로 지정한 경우, Construction의 좌측 표면 온도, None이 아닌 경우, 좌측 boundary layer(공기층)의 온도)
         Right_BC : float
             - unit [K]
-            - 오른쪽 경계 온도 array (우측 boundary layer를 None로 지정한 경우, Construction의 우측 표면 온도, None이 아닌 경우, 우측 boundary layer(공기층)의 온도)
+            - 시간 간격 dt 동안의 오른쪽 경계 평균 온도 (우측 boundary layer를 None로 지정한 경우, Construction의 우측 표면 온도, None이 아닌 경우, 우측 boundary layer(공기층)의 온도)
         dt : float
             시간 간격
 
@@ -255,6 +256,9 @@ class Construction:
         """
         1차원 열전도 문제를 해결하는 메서드입니다.
 
+        배열의 n번째 값은 시각 n*dt의 온도입니다. Crank-Nicolson 방식의 각 스텝에는 시작과 끝 시각의
+        경계 온도 평균을 사용하므로, 경계 온도가 스텝 안에서 선형으로 변한다고 가정합니다.
+
         Parameters:
         -----------
         T0 : np.ndarray
@@ -277,6 +281,12 @@ class Construction:
         --------
         None
             결과는 self.results['unsteady'] 딕셔너리에 저장됩니다.
+
+        Warns:
+        ------
+        RuntimeWarning
+            계산된 온도가 그 시각까지의 초기 온도와 경계 온도 범위를 벗어난 경우. 실제 열전도에서는 생길 수
+            없으며, dt가 격자에 비해 커서 해가 진동할 때 발생합니다.
         """
         
         # Initialize results dictionary if not exists
@@ -314,8 +324,10 @@ class Construction:
         # Time-stepping loop
         for n in tqdm(range(tN-1)): 
             
-            # Update center node temperature using TDMA
-            T[n+1,:] = self.TDMA(T[n,:], Left_BC[n], Right_BC[n], dt)
+            # Update center node temperature using TDMA with the mean boundary temperatures of this step
+            Left_BC_mean  = (Left_BC[n] + Left_BC[n+1]) / 2
+            Right_BC_mean = (Right_BC[n] + Right_BC[n+1]) / 2
+            T[n+1,:] = self.TDMA(T[n,:], Left_BC_mean, Right_BC_mean, dt)
 
             # 정상상태 가정에 의한 Construction의 표면온도 계산 ######################################################################################################################
             ''' 
@@ -370,6 +382,8 @@ class Construction:
             q_out[n+1,-1]  = self.K_R[-1]*(T[n+1,-1] - T_R[n+1,-1])
             q[n+1,:]       = (q_in[n+1,:] + q_out[n+1,:])/2
             
+        self._warn_outside_physical_range(T, Left_BC, Right_BC, dt)
+
         # Broadcasting for exergy calculations
         T0 = T0.reshape(len(T0), 1)  # Reshape for broadcasting (tN, 1)
 
@@ -415,6 +429,42 @@ class Construction:
         self.q_out = eliminate_last_row(q_out)
         self.CXcR  = CXcR
             
+    def _warn_outside_physical_range(self, T: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray, dt: float) -> None:
+        """
+        dt가 커서 온도가 그 시각까지의 초기 온도와 경계 온도 범위를 1 mK 넘게 벗어나면 RuntimeWarning을 냅니다.
+        메시지에는 가장 크게 벗어난 시각의 온도와 범위를 적습니다.
+
+        메시지의 dt 한계는 모든 셀에서 2*dx*C >= dt*(1/R_L + 1/R_R)를 만족하는 최대 시간 간격입니다(대류 열저항
+        포함). 이 이하에서는 진동으로 범위를 벗어날 수 없으므로, 벗어난 값은 반올림 오차로 보고 경고하지 않습니다.
+        충분조건이므로 더 큰 dt가 항상 문제가 되지는 않습니다. 입력에 NaN이 있으면 판정하지 않습니다.
+
+        Parameters:
+        -----------
+        T : np.ndarray
+            노드 온도 [K], shape (tN, DN). 첫 행은 초기 온도
+        Left_BC, Right_BC : np.ndarray
+            경계 온도 [K], shape (tN,)
+        dt : float
+            시간 간격 [s]
+        """
+        lowest  = np.minimum(np.minimum.accumulate(np.minimum(Left_BC, Right_BC)), T[0,0])
+        highest = np.maximum(np.maximum.accumulate(np.maximum(Left_BC, Right_BC)), T[0,0])
+        excess  = np.maximum(lowest - T.min(axis=1), T.max(axis=1) - highest)
+        n = np.argmax(excess)
+        R_L_eff = self.R_L.copy(); R_L_eff[0] += self.R_c_left
+        R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
+        dt_limit = np.min(2 * self.dx * self.C / (1/R_L_eff + 1/R_R_eff))
+        if dt <= dt_limit or not excess[n] > 1e-3:
+            return
+        # The 0.999 keeps the rounded value in the message below the exact limit.
+        warnings.warn(
+            f"With dt={dt:g} s, node temperatures after {n} steps span {K2C(T[n].min()):.3f} to {K2C(T[n].max()):.3f} °C, "
+            f"outside the {K2C(lowest[n]):.3f} to {K2C(highest[n]):.3f} °C range of the initial and boundary temperatures "
+            f"so far. Use a smaller time step; dt <= {0.999 * dt_limit:.4g} s rules this out for this wall.",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+
     def solve_pseudo_unsteady_exergy_conduction(self, T0: np.ndarray, Left_BC: np.ndarray, Right_BC: np.ndarray): # --------------(08.02 작업)
         """
         Pseudo-unsteady state exergy conduction calculation.
@@ -526,6 +576,9 @@ class Construction:
     def print_simulation_summary(self, simulation_type='unsteady'):
         """
         시뮬레이션 완료 후 전반적인 결과 요약을 출력하는 메서드입니다.
+
+        벽체 전체의 평균 엑서지 소비율 [W/m²]을 출력하고, 시간 간격이 있는 'unsteady' 결과에는 이를 시간으로
+        적분한 총 엑서지 소비량 [kJ/m²]을 함께 출력합니다.
         
         Parameters:
         -----------
@@ -539,6 +592,8 @@ class Construction:
         
         results = self.results[simulation_type]
         T = results['T']
+        dt = results.get('dt')  # pseudo_unsteady 결과에는 시간 간격이 없음
+        steps = len(T)
         
         print("=" * 60)
         print(f"🔥 EXERGY CONDUCTION SIMULATION SUMMARY ({simulation_type.upper()})")
@@ -554,10 +609,10 @@ class Construction:
         
         # 시뮬레이션 정보
         print(f"⏱️  Simulation Information:")
-        print(f"   • Time steps: {self.tN}")
-        if hasattr(self, 'dt'):
-            print(f"   • Time interval: {self.dt} seconds ({self.dt/60:.1f} minutes)")
-            print(f"   • Total simulation time: {self.tN * self.dt / 3600:.1f} hours")
+        print(f"   • Time steps: {steps}")
+        if dt is not None:
+            print(f"   • Time interval: {dt} seconds ({dt/60:.1f} minutes)")
+            print(f"   • Total simulation time: {steps * dt / 3600:.1f} hours")
         print()
         
         # 경계조건 정보
@@ -598,9 +653,10 @@ class Construction:
         if 'CXcR' in results:
             CXcR = results['CXcR']
             print(f"⚡ Exergy Consumption Rate Analysis:")
-            print(f"   • Exergy consumption range: {CXcR.min():.6f} ~ {CXcR.max():.6f} W/m²")
-            print(f"   • Total exergy consumption: {CXcR.sum():.6f} W/m²")
-            print(f"   • Average exergy consumption: {CXcR.mean():.6f} W/m²")
+            print(f"   • Exergy consumption range per node: {CXcR.min():.6f} ~ {CXcR.max():.6f} W/m²")
+            if dt is not None:
+                print(f"   • Total exergy consumption: {CXcR.sum() * dt * cu.J2kJ:.6f} kJ/m²")
+            print(f"   • Average wall exergy consumption rate: {CXcR.sum(axis=1).mean():.6f} W/m²")
             
             # 노드별 평균 엑서지 소비율
             node_avg_CXcR = CXcR.mean(axis=0)

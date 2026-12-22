@@ -1,0 +1,19 @@
+# Changelog
+
+Changes that affect numerical results or printed values.
+
+## Unreleased
+
+- `solve_unsteady_exergy_conduction` now uses the mean of the boundary temperatures at the
+  start and end of each step. It previously used the start value for the whole step, which
+  delayed boundary changes by half a step. For a 20 cm concrete slab with a daily sine on one
+  face, the former daily exergy consumption was 45% too high with `dt=3600`, 4.5% with
+  `dt=600` and 0.06% with `dt=10`, each relative to the new scheme with `dt=10`. In seven
+  sampled cases of the PU–FU comparison (`paper/PU_vs_FU_homogeneous`, `dt=10`), the
+  percentage error metric changes by at most 0.05 percentage points. The data files in this
+  repository predate this change.
+- The same method raises a `RuntimeWarning` when temperatures leave the range set by the
+  initial and boundary temperatures.
+- `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It
+  previously added up rates, so the value depended on the number of steps. It also reports the
+  time interval, the duration and the average rate over the whole wall.
