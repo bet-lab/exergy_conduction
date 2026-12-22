@@ -251,7 +251,34 @@ class UnsteadyConductionTest(unittest.TestCase):
                         result = solve(wall, constant, constant, dtype(20), dtype(60))
                     np.testing.assert_allclose(result["T"] - KELVIN, 20, rtol=0, atol=1e-9)
                     np.testing.assert_allclose(result["q_in"], 0, atol=1e-6)
-                    self.assertIs(result["T"].dtype.type, np.float64)
+
+    def test_number_types_keep_the_flux_through_a_thin_sheet(self) -> None:
+        """A 20 um aluminium sheet between equal air films carries its analytical flux and exergy.
+
+        The sheet starts at its steady temperature. Its resistance is less than a millionth of the
+        total, so rounding it or a surface temperature would show in the flux and the exergy. The
+        same values given as Python floats must return the same float64 arrays.
+        """
+        flux = -40 / (2 / 3 + 2e-5 / 200)
+        exergy = KELVIN * flux**2 * (2e-5 / 200) / (20 + KELVIN) ** 2
+
+        def sheet_result(values: list, film: float, dt: float) -> dict:
+            """Solve three steps with 0 degC air on the left and 40 degC air on the right."""
+            wall = Construction([Layer(*values)])
+            wall.boundary_layer(film, film)
+            return solve(wall, np.zeros(4), np.full(4, 40.0), 20.0, dt, 0.0)
+
+        for dtype in (np.float32, np.float64, np.longdouble):
+            with self.subTest(dtype=dtype.__name__):
+                values = np.array([2e-5, 2e-5, 200, 900, 2700], dtype=dtype)
+                result = sheet_result(list(values), dtype(3), dtype(60))
+                np.testing.assert_allclose(result["q_in"][1:], flux, rtol=1e-6)
+                np.testing.assert_allclose(result["CXcR"][1:], exergy, rtol=1e-6)
+                expected = sheet_result([float(value) for value in values], 3.0, 60.0)
+                for key, value in result.items():
+                    if isinstance(value, np.ndarray):
+                        np.testing.assert_array_equal(value, expected[key])
+                        self.assertIs(value.dtype.type, np.float64)
 
     def test_missing_input_does_not_blame_the_time_step(self) -> None:
         """NaN boundary temperatures raise no step warning."""

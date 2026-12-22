@@ -14,10 +14,11 @@ Changes that affect numerical results, printed values or installation.
   repository predate this change.
 - The same method computes the matrices of a time step once per simulation instead of once per
   step. Results agree with the former code to within round-off, and a 51,840-step run of a
-  10-cell or 100-cell wall is about 30 times faster. The calculation always uses double
-  precision, so `float32` material properties no longer make temperatures drift. Lists and
-  pandas Series are read in stored order like arrays; the former code looked up the integer
-  labels of a boundary Series. A wall with a single cell no longer raises an `IndexError`.
+  10-cell or 100-cell wall is about 30 times faster. Layer properties, air-film coefficients
+  and boundary temperatures of any number type are converted to double precision, so
+  `float32` input no longer makes temperatures drift. Lists and pandas Series are read in
+  stored order like arrays; the former code looked up the integer labels of a boundary
+  Series. A wall with a single cell no longer raises an `IndexError`.
 - The same method raises a `RuntimeWarning` when temperatures leave the range set by the
   initial and boundary temperatures.
 - `print_simulation_summary` reports total exergy consumption as a time integral in kJ/m². It

@@ -108,6 +108,8 @@ class Layer:
     rho: float # Density [kg/m3]
 
     def __post_init__(self):
+        # float32 등의 물성도 배정밀도로 계산한다. 낮은 정밀도로는 셀 사이의 작은 온도차와 열류를 구할 수 없다.
+        self.L, self.dx, self.k, self.c, self.rho = map(float, (self.L, self.dx, self.k, self.c, self.rho))
         N = self.L / self.dx
         if not np.isclose(N, round(N)):
             raise ValueError(f"L ({self.L}) must be divisible by dx ({self.dx}).")
@@ -190,8 +192,8 @@ class Construction:
         h_c_right : float, optional
             오른쪽 경계의 대류 열전달 계수 (W/m2K). None일 경우 무한대로 설정되어, 공기 노드의 온도변화가 맞닿은 표면온도와 동일하게 설정됨
         """
-        self.h_c_left = h_c_left if h_c_left is not None else np.inf
-        self.h_c_right = h_c_right if h_c_right is not None else np.inf
+        self.h_c_left = float(h_c_left) if h_c_left is not None else np.inf
+        self.h_c_right = float(h_c_right) if h_c_right is not None else np.inf
         
         # 대류 열전달 계수가 None일 때 열저항을 무한대로 설정 (단열 조건)
         self.R_c_left = 1 / self.h_c_left
@@ -234,12 +236,10 @@ class Construction:
         """
         각 셀 중심에서 왼쪽, 오른쪽 이웃 노드까지의 열전달률 [W/m2K]을 반환합니다.
         양 끝 셀의 이웃은 경계 온도이며, boundary_layer로 지정한 대류 열저항을 포함합니다.
-
-        물성이 float32여도 float64로 반환합니다. 두 값을 float32로 더하면 반올림 오차가 평형 상태의 벽체에 열류를 만듭니다.
         """
         R_L_eff = self.R_L.copy(); R_L_eff[0] += self.R_c_left
         R_R_eff = self.R_R.copy(); R_R_eff[-1] += self.R_c_right
-        return (1/R_L_eff).astype(float), (1/R_R_eff).astype(float)
+        return 1/R_L_eff, 1/R_R_eff
 
     def _crank_nicolson_matrices(self, dt: float) -> tuple[np.ndarray, np.ndarray]:
         """
@@ -269,7 +269,7 @@ class Construction:
         g[0,0], g[-1,1] = K_left[0], K_right[-1]
 
         dt = float(dt)
-        storage = np.diag(2 * self.dx * self.C).astype(float)
+        storage = np.diag(2 * self.dx * self.C)
         PS = np.linalg.solve(storage + dt * G, np.hstack((storage - dt * G, 2 * dt * g)))
         return PS[:, :N], PS[:, N:]
 
