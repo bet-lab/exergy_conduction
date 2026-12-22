@@ -464,9 +464,9 @@ class Construction:
         K_left, K_right = self._neighbour_conductances()
         q_left  = K_left[0]*(boundary_half[:,0] - T_half[:,0])
         q_right = K_right[-1]*(T_half[:,-1] - boundary_half[:,1])
-        # log(T_끝/T_시작)는 온도 변화가 작으면 유효숫자를 잃으므로 log1p를 씀
+        # log(T_끝/T_시작)는 온도 변화가 작으면 유효숫자를 잃으므로 log1p를 씀. dt가 longdouble이어도 결과는 float64
         dT = np.diff(T, axis=0)
-        X_stored = self.dx*self.C*(dT - T0_half*np.log1p(dT/T[:-1]))/dt
+        X_stored = self.dx*self.C*(dT - T0_half*np.log1p(dT/T[:-1]))/float(dt)
 
         # Store all results in dictionary
         self.results[simulation_type] = {
