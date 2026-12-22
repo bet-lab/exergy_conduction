@@ -504,7 +504,7 @@ vary linearly within a step. It never oscillates, so `dt` only has to resolve th
 assembly.solve_unsteady_exergy_conduction(T0, T_left, T_right, T_init, dt=600, method="exact")
 ```
 
-Errors in Example 1 over 24 hours, relative to one-second steps:
+Errors in Example 1 over 24 hours, relative to `method="exact"` with one-second steps:
 
 | `dt` | Method | Largest temperature error | Heat through the left face | Exergy consumption |
 |---|---|---|---|---|

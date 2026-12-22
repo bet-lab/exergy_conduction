@@ -47,34 +47,39 @@ def crank_nicolson(G: np.ndarray, g: np.ndarray, capacity: np.ndarray, dt: float
     return StepMatrices(PS[:, :N], PS[:, N:], PS[:, N:])
 
 
-def exact(G: np.ndarray, g: np.ndarray, capacity: np.ndarray, dt: float) -> tuple[StepMatrices, StepMatrices]:
+def exact(inverse: np.ndarray, g: np.ndarray, capacity: np.ndarray, dt: float) -> tuple[StepMatrices, StepMatrices]:
     """
     시간 적분 오차가 없는 행렬 두 개, 스텝 끝 온도와 스텝 동안의 평균 온도를 계산하는 행렬을 반환합니다.
 
-    대칭으로 바꾼 방정식을 고윳값으로 나누면 y' = -rate * y + f인 독립된 식이 됩니다. phi1, phi2, phi3은 이 식을
-    스텝 안에서 선형으로 변하는 f에 대해 적분한 계수입니다. 매개변수는 crank_nicolson과 같습니다.
+    입력 u의 정상상태 온도는 steady @ u입니다. 온도와 정상상태의 차이는 시정수마다 독립된 지수함수로 줄어들고,
+    phi1과 phi2는 그 지수함수와, 스텝 안에서 선형으로 변하는 u의 영향을 적분한 계수입니다.
+
+    G 대신 G의 역행렬에서 시정수를 구합니다. 얇은 금속과 단열재가 함께 있으면 시정수가 10**14배 넘게 다르고,
+    고윳값은 가장 큰 값에 비례하는 반올림 오차를 갖습니다. G에서는 느린 시정수가 그 오차에 묻혀 평형인 벽에
+    열이 생깁니다. 역행렬에서는 이미 정상상태인 빠른 시정수만 부정확해지므로 결과가 달라지지 않습니다.
+
+    Parameters:
+    -----------
+    inverse : np.ndarray
+        crank_nicolson에 넣는 G의 역행렬 [m2K/W], shape (N, N)
+    g, capacity, dt
+        crank_nicolson과 같음
     """
     root = np.sqrt(capacity)
-    rate, V = np.linalg.eigh(G / np.outer(root, root))
-    dt = float(dt)
-    x = np.maximum(rate, 0) * dt  # 고윳값은 음수가 아니므로 반올림으로 생긴 음수는 0으로 바꿈
-    phi1, phi2, phi3 = _phi_functions(x)
-    to_cells, from_cells, from_inputs = V / root[:, None], V.T * root, (V.T / root) @ g
-
-    def matrices(start: np.ndarray, u_start: np.ndarray, u_end: np.ndarray) -> StepMatrices:
-        """고윳값마다 정한 계수를 셀 온도에 대한 행렬로 바꿉니다."""
-        return StepMatrices(
-            (to_cells * start) @ from_cells,
-            dt * (to_cells * u_start) @ from_inputs,
-            dt * (to_cells * u_end) @ from_inputs,
-        )
-
-    return matrices(np.exp(-x), phi1 - phi2, phi2), matrices(phi1, phi2 - phi3, phi3)
+    time_constant, V = np.linalg.eigh(root[:, None] * inverse * root)
+    x = np.full(len(root), np.inf)  # 반올림으로 0 이하가 된 시정수는 즉시 정상상태가 되는 것으로 봄
+    np.divide(float(dt), time_constant, out=x, where=time_constant > 0)
+    decay, phi1, phi2 = ((V / root[:, None] * f) @ (V.T * root) for f in (np.exp(-x), *_phi_functions(x)))
+    steady = inverse @ g
+    return (
+        StepMatrices(decay, (phi1 - decay) @ steady, steady - phi1 @ steady),
+        StepMatrices(phi1, steady/2 - (phi1 - phi2) @ steady, steady/2 - phi2 @ steady),
+    )
 
 
-def _phi_functions(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def _phi_functions(x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """
-    x >= 0에서 phi1 = (1 - exp(-x))/x, phi2 = (1 - phi1)/x, phi3 = (1/2 - phi2)/x를 계산합니다.
+    x >= 0에서 phi1 = (1 - exp(-x))/x, phi2 = (1 - phi1)/x를 계산합니다.
     x가 작으면 뺄셈에서 유효숫자를 잃으므로 급수 phi_k = sum((-x)**j / (j+k)!)를 씁니다.
     """
     small = x < 0.1
@@ -86,8 +91,7 @@ def _phi_functions(x: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
     phi1 = np.where(small, series(1), -np.expm1(-safe) / safe)
     phi2 = np.where(small, series(2), (1 - phi1) / safe)
-    phi3 = np.where(small, series(3), (1/2 - phi2) / safe)
-    return phi1, phi2, phi3
+    return phi1, phi2
 
 
 def march(step: StepMatrices, u: np.ndarray, T_init: float) -> np.ndarray:
