@@ -20,15 +20,17 @@ concurrency:
 jobs:
   matrix:
     name: Select Python versions
+    if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     outputs:
       python: ${{ steps.versions.outputs.python }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
-        if: github.event_name == 'pull_request'
         with:
           fetch-depth: 2
           persist-credentials: false
+          sparse-checkout: .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
       - name: Select Python versions and check Dependabot changes
         id: versions
         env:
@@ -36,31 +38,30 @@ jobs:
         shell: bash
         run: |
           versions='["3.12","3.13","3.14"]'
-          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
-            if [[ "$PR_AUTHOR" == 'dependabot[bot]' ]]; then
-              metadata_changes=$(git diff --name-only --no-renames HEAD^1 HEAD -- . ':(exclude)uv.lock')
-              if [[ -n "$metadata_changes" ]]; then
-                echo 'Dependabot may change only uv.lock.' >&2
-                echo "$metadata_changes" >&2
-                exit 1
-              fi
+          if [[ "$PR_AUTHOR" == 'dependabot[bot]' ]]; then
+            metadata_changes=$(git diff --name-only --no-renames HEAD^1 HEAD -- . ':(exclude)uv.lock')
+            if [[ -n "$metadata_changes" ]]; then
+              echo 'Dependabot may change only uv.lock.' >&2
+              echo "$metadata_changes" >&2
+              exit 1
             fi
-            changes=$(git diff --name-only --no-renames HEAD^1 HEAD -- . ':(exclude)README.md' ':(exclude)docs/**')
-            if [[ -z "$changes" ]]; then
-              versions='["3.12","3.14"]'
-            fi
+          fi
+          changes=$(git diff --name-only --no-renames HEAD^1 HEAD -- . ':(exclude)README.md' ':(exclude)docs/**')
+          if [[ -z "$changes" ]]; then
+            versions='["3.12","3.14"]'
           fi
           echo "python=$versions" >> "$GITHUB_OUTPUT"
 
   regression:
     name: Locked Python ${{ matrix.python }}
     needs: matrix
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.matrix.result == 'success') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
-        python: ${{ fromJSON(needs.matrix.outputs.python) }}
+        python: ${{ fromJSON(github.event_name != 'pull_request' && '["3.12","3.13","3.14"]' || needs.matrix.outputs.python) }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
