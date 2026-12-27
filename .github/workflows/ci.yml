@@ -66,6 +66,12 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with:
           persist-credentials: false
+          # The locked checks do not read these data files; remove the exclusion if a test ever needs them.
+          sparse-checkout: |
+            /*
+            !/data/*.xlsx
+            !/paper/PU_vs_FU_homogeneous/data/*.csv
+          sparse-checkout-cone-mode: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
           version: '0.12.9'
